@@ -5,9 +5,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { parseDeviceNames } from '../ops/keep-backup/scripts/keepWatch.ts'
 import { keepIdOf as appKeepIdOf, sealKeep } from '../src/features/keep/keepCrypto'
 import { normalizeRecoveryCode as appNormalize } from '../src/features/keep/recoveryCode'
-import { createBackup, readBackup } from '../src/storage/backup'
-import type { Book } from '../src/domain/types'
-import { book, duesBook, ledger, storedWith, type EntrySpec } from '../src/test/ledgerFixtures'
+import { createBackup, createKeepText, readBackup } from '../src/storage/backup'
+import type { Book, StoredData } from '../src/domain/types'
+import { BIG_ENTRY_COUNT, bigExcelData, book, duesBook, ledger, storedWith, type EntrySpec } from '../src/test/ledgerFixtures'
 import {
   APP_ORIGIN,
   BROKEN_ENVELOPE,
@@ -59,9 +59,8 @@ function jsonResponse(body: unknown, status = 200): Promise<Response> {
   return Promise.resolve(new Response(JSON.stringify(body), { status }))
 }
 
-// 앱의 자동 보관기가 올리는 것과 같은 보관본: 기록 파일 글자를 앱의 sealKeep 으로 암호화
-async function appEnvelope(code: string = CODE) {
-  const data = {
+function twoBooks(code: string): StoredData {
+  return {
     ...storedWith(),
     books: [
       book([ledger([[3, 'income', '회비', 10_000], [3, 'expense', '간식', 5_000]], { year: 2026 })], { id: 'a', name: '꽃동아리' }),
@@ -69,7 +68,11 @@ async function appEnvelope(code: string = CODE) {
     ],
     settings: { recoveryCode: code },
   }
-  const plain = createBackup(data, new Date(SAVED_AT)).text
+}
+
+// 앱의 자동 보관기가 올리는 것과 같은 보관본: 보관본 글(들여쓰기 없는 JSON, #212)을 앱의 sealKeep 으로 암호화
+async function appEnvelope(code: string = CODE) {
+  const plain = createKeepText(twoBooks(code), new Date(SAVED_AT))
   return { plain, envelope: await sealKeep(code, plain, SAVED_AT) }
 }
 
@@ -95,6 +98,30 @@ describe('#154 보관본 꺼내기 스크립트', () => {
       expect(result.plain).toBe(plain)
       expect(readBackup(result.plain)).toMatchObject({ ok: true, summary: { bookCount: 2, entryCount: 3 } })
       expect(result.savedAt).toBe(SAVED_AT)
+      expect(result.summary).toEqual({ bookNames: ['꽃동아리', '우리집 가계부'], entryCount: 3 })
+    })
+  })
+
+  describe('SPEC-006 #212 들여쓰기 없는 보관본', () => {
+    it('큰 장부(내역 1,100줄·회원 33명·엑셀 글) 보관본을 풀면 기록 파일과 같은 데이터로 읽힌다', async () => {
+      const data = bigExcelData(CODE)
+      const server = fakeServer(async () => jsonResponse(await sealKeep(CODE, createKeepText(data, new Date(SAVED_AT)), SAVED_AT)))
+
+      const result = await rescueKeep(CODE, KEEP_URL, server.fetchFn)
+
+      if (!result.ok) throw new Error(result.message)
+      expect(result.summary).toEqual({ bookNames: ['한랑드림'], entryCount: BIG_ENTRY_COUNT })
+      expect(readBackup(result.plain)).toEqual(readBackup(createBackup(data, new Date(SAVED_AT)).text))
+    })
+
+    it('#212 전 앱이 올린 들여쓰기 있는 보관본(서버 사본·주간 사본에 남은 것)도 그대로 풀린다', async () => {
+      const plain = createBackup(twoBooks(CODE), new Date(SAVED_AT)).text
+      const server = fakeServer(async () => jsonResponse(await sealKeep(CODE, plain, SAVED_AT)))
+
+      const result = await rescueKeep(CODE, KEEP_URL, server.fetchFn)
+
+      if (!result.ok) throw new Error(result.message)
+      expect(result.plain).toBe(plain)
       expect(result.summary).toEqual({ bookNames: ['꽃동아리', '우리집 가계부'], entryCount: 3 })
     })
   })

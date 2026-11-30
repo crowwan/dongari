@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { keepIdOf as appKeepIdOf, sealKeep } from '../src/features/keep/keepCrypto'
 import { CURRENT_SCHEMA_VERSION as APP_SCHEMA_VERSION, type Entry, type Ledger, type StoredData } from '../src/domain/types'
-import { createBackup } from '../src/storage/backup'
+import { createBackup, createKeepText } from '../src/storage/backup'
 import { book, duesBook, ledger, storedWith } from '../src/test/ledgerFixtures'
 import {
   APP_ORIGIN,
@@ -98,9 +98,9 @@ function clubData(code: string, name: string): StoredData {
   }
 }
 
-// 앱의 자동 보관기가 올리는 것과 같은 보관본 (기록 파일 글자를 앱의 sealKeep 으로)
+// 앱의 자동 보관기가 올리는 것과 같은 보관본 (보관본 글 — 들여쓰기 없는 JSON, #212 — 을 앱의 sealKeep 으로)
 function seal(code: string, data: StoredData, savedAt: string): Promise<KeepEnvelope> {
-  return sealKeep(code, createBackup(data, new Date(savedAt)).text, savedAt)
+  return sealKeep(code, createKeepText(data, new Date(savedAt)), savedAt)
 }
 
 // 백업 레포 파일 모양: 겉봉투 JSON 한 줄 + 줄바꿈 (ops/keep-backup backupPlan)
@@ -1261,6 +1261,16 @@ describe('SPEC-013 보관본 들여다보기', () => {
 
       expect(compareCopies(before.data, after.data)).toMatchObject({ removed: 1, changed: 2, added: 1 })
       expect(JSON.stringify(storedTree(after.data))).not.toContain(CODE_A)
+    })
+
+    it('SPEC-006 #212 전 앱이 올린 들여쓰기 있는 사본과 뒤 사본(들여쓰기 없음)도 같은 코드로 풀어 비교한다', async () => {
+      const [before, after] = await Promise.all([
+        openCopy(CODE_A, await sealKeep(CODE_A, createBackup(richData(), new Date(DAY_AT)).text, DAY_AT)),
+        openCopy(CODE_A, await seal(CODE_A, laterData(), LATEST_AT)),
+      ])
+      if (!before.ok || !after.ok) throw new Error('지어낸 보관본을 풀지 못했다')
+
+      expect(compareCopies(before.data, after.data)).toMatchObject({ removed: 1, changed: 2, added: 1 })
     })
 
     it('비교의 처음 앞·뒤: 뒤는 고른 사본, 앞은 그보다 먼저 받은 가장 가까운 사본 (받지 못한 사본은 빼고)', () => {

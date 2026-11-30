@@ -6,7 +6,7 @@ import { isRecord } from '../../storage/schema'
 import type { AppError } from '../errors/appErrors'
 import type { KeepEnvelope } from './keepCrypto'
 
-// 보관본 크기 상한 1MB (서버도 넘으면 413). 지금 데이터는 수십 KB
+// 보관본 크기 상한 1MB (서버도 넘으면 413). 엑셀 14년 치(내역 1,100줄) 장부가 겉봉투 약 500KB (#212, 들여쓰기 없는 JSON)
 export const KEEP_SIZE_LIMIT = 1024 * 1024
 // 상태 신호 크기 상한 4KB (서버 MAX_STATUS_BYTES, worker/src/keep.ts). JSON 으로 바꾼 뒤의 UTF-8 바이트로 잰다.
 // 넘으면 서버가 413 으로 보관 상태까지 통째로 버린다

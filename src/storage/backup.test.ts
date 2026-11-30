@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Book, Entry, Ledger, StoredData } from '../domain/types'
-import { book, duesBook } from '../test/ledgerFixtures'
-import { createBackup, readBackup } from './backup'
+import { BIG_ENTRY_COUNT, bigExcelData, book, duesBook } from '../test/ledgerFixtures'
+import { createBackup, createKeepText, readBackup } from './backup'
 import { FIRST_BOOK_ID } from './migrate'
 import { createEmptyData } from './schema'
 
@@ -218,6 +218,41 @@ describe('SPEC-010 기록 파일 v4', () => {
     const broken = storedWithBooks({ ...duesBook(), ledgers: { '2026': { year: 2026, carryover: 0, entries: [wrongSum] } } })
 
     expect(readBackup(JSON.stringify(broken))).toEqual({ ok: false, reason: 'not-backup' })
+  })
+})
+
+describe('SPEC-006 #212 자동으로 지키기 보관본 글', () => {
+  const CODE = 'HK7M-29QF-MX4P-8R2D'
+  const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength
+
+  it('보관본 글에는 들여쓰기·줄바꿈이 없다', () => {
+    const text = createKeepText(bigExcelData(CODE), NOW)
+
+    expect(text).not.toContain('\n')
+    expect(text).toBe(JSON.stringify(JSON.parse(text)))
+  })
+
+  it('같은 데이터에서 기록 파일보다 작다', () => {
+    const data = bigExcelData(CODE)
+
+    expect(utf8Bytes(createKeepText(data, NOW))).toBeLessThan(utf8Bytes(createBackup(data, NOW).text))
+  })
+
+  it('readBackup 으로 읽으면 기록 파일과 같은 데이터다 (모든 장부 + 복구 코드, 마지막 백업 시각은 보관한 때)', () => {
+    const data = bigExcelData(CODE)
+
+    const kept = readBackup(createKeepText(data, NOW))
+
+    expect(kept).toEqual(readBackup(createBackup(data, NOW).text))
+    expect(kept).toEqual({ ok: true, data: withBackupAt(data, NOW), summary: { bookCount: 1, entryCount: BIG_ENTRY_COUNT } })
+  })
+
+  it('보관본 글을 만들어도 기기 데이터의 마지막 백업 시각은 바꾸지 않는다', () => {
+    const data = storedWith(ledger(2026, 1))
+
+    createKeepText(data, NOW)
+
+    expect(data.settings.lastBackupAt).toBe('2026-09-01T00:00:00.000Z')
   })
 })
 

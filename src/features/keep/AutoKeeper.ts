@@ -7,7 +7,7 @@
 // - 앱을 열 때 올리기 시도가 끝나면 상태 신호를 한 번 보낸다 (SPEC-007, 꺼져 있어도. 복구 코드가 없으면 안 보낸다)
 // - 앱 오류가 생기면 상태 신호를 바로 한 번 더 보낸다 (SPEC-012 2절, 앱을 한 번 연 동안 3번까지). 신호에는 폰에 둔 오류 목록이 실린다
 import type { StoredData } from '../../domain/types'
-import { createBackup } from '../../storage/backup'
+import { createKeepText } from '../../storage/backup'
 import type { AppError } from '../errors/appErrors'
 import { keepIdOf, sealKeep } from './keepCrypto'
 import type { KeepServer, KeepStatus } from './keepServer'
@@ -244,8 +244,8 @@ export class AutoKeeper {
     // 코드가 아직 없으면(읽기 전용 등) 밀린 채로 둔다
     if (!data || code === undefined) return
     const savedAt = this.now()
-    // 보관본 = 지금 백업 파일 내용 (모든 장부 + 복구 코드, 마지막 백업 시각은 보관한 때)
-    const envelope = await sealKeep(code, createBackup(data, savedAt).text, savedAt.toISOString())
+    // 보관본 = 기록 파일과 같은 데이터(모든 장부 + 복구 코드, 마지막 백업 시각은 보관한 때)를 들여쓰기 없는 JSON 으로 (#212)
+    const envelope = await sealKeep(code, createKeepText(data, savedAt), savedAt.toISOString())
     const result = await this.server.put(await keepIdOf(code), envelope)
     if (!this.state.enabled) return
     if (result === 'ok') {

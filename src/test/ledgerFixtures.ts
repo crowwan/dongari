@@ -1,5 +1,5 @@
 // 여러 테스트가 같이 쓰는 장부 기록 만들기와 v1 예시 데이터
-import { CURRENT_SCHEMA_VERSION, type Book, type Entry, type EntryType, type Ledger, type Payer, type StoredData } from '../domain/types'
+import { CURRENT_SCHEMA_VERSION, type Book, type Entry, type EntryType, type Ledger, type Member, type Payer, type StoredData } from '../domain/types'
 import type { LedgerRepository } from '../storage/LedgerRepository'
 
 // [월, 종류, 이름, 금액] 목록을 입력 순 기록으로 바꾼다
@@ -100,6 +100,78 @@ export const BROKEN_PAYERS: Array<[string, Payer[]]> = [
 // 저장소에 저장된 첫 장부의 그 해 장부
 export function savedLedger(repository: LedgerRepository, year: number): Ledger | undefined {
   return repository.load().data.books[0]?.ledgers[String(year)]
+}
+
+// 엑셀 14년 치를 불러온 것만 한 큰 장부 (#212, 지어낸 데이터 — 실제 엑셀이 아니다).
+// 2013~2026년 내역 1,100줄·회원 33명. 회비 기록은 엑셀 글(sourceText)과 낸 분이 있고, 지출은 엑셀 내용 글이 이름이다.
+// 번호는 앱처럼 UUID 모양, 적은 시각은 엑셀 불러오기처럼 기록마다 1ms 씩 늘린다
+export const BIG_ENTRY_COUNT = 1_100
+const BIG_MEMBER_COUNT = 33
+const BIG_FIRST_YEAR = 2013
+const BIG_YEAR_COUNT = 14
+const BIG_SURNAMES = ['김', '이', '박', '최', '정', '강', '조', '윤', '장', '임', '한']
+const BIG_GIVEN_NAMES = ['도윤', '서준', '민지', '하은', '지호', '수아', '예준', '서연', '현우']
+const BIG_EXPENSES = ['대관료', '간식비', '송년회 식대', '야유회 버스', '경조사 꽃바구니', '현수막 제작']
+
+function bigId(kind: number, index: number): string {
+  return `${String(kind).padStart(8, '0')}-0000-4000-8000-${String(index).padStart(12, '0')}`
+}
+
+function bigMember(index: number): Member {
+  const member: Member = {
+    id: bigId(1, index),
+    // 성 11개 × 이름 9개를 엇갈려 33명 모두 다른 이름
+    name: `${BIG_SURNAMES[index % BIG_SURNAMES.length]}${BIG_GIVEN_NAMES[index % BIG_GIVEN_NAMES.length]}`,
+    joined: `${BIG_FIRST_YEAR + (index % 10)}-${String(1 + (index % 12)).padStart(2, '0')}`,
+    off: index % 5 === 0 ? ['2020-03', '2020-04'] : [],
+  }
+  if (index % 7 === 0) member.left = '2024-12'
+  if (index % 4 === 0) member.opening = -20_000
+  return member
+}
+
+function bigFee(year: number): number {
+  return year < 2020 ? 10_000 : 20_000
+}
+
+function bigEntry(index: number, year: number, members: readonly Member[]): Entry {
+  const month = 1 + (index % 12)
+  const dated = { id: bigId(2, index), month, day: 1 + (index % 28), createdAt: new Date(Date.UTC(2026, 10, 23, 5) + index).toISOString() }
+  if (index % 3 === 0) {
+    return { ...dated, type: 'expense', name: BIG_EXPENSES[index % BIG_EXPENSES.length], amount: 10_000 + (index % 50) * 1_000 }
+  }
+  // 회비: 한 줄에 1~4분, 한 분씩 그 해 월 회비
+  const fee = bigFee(year)
+  const payerCount = 1 + (index % 4)
+  const payerMembers = Array.from({ length: payerCount }, (_, offset) => members[(index * 7 + offset) % members.length])
+  return {
+    ...dated,
+    type: 'income',
+    name: '회비',
+    amount: fee * payerCount,
+    payers: payerMembers.map((member) => ({ memberId: member.id, amount: fee })),
+    sourceText: `${month}월 회비 -${payerCount}명: ${payerMembers.map((member) => `${member.name}(${fee / 10_000}만원)`).join(',')}`,
+  }
+}
+
+// entryCount: 내역 줄 수 (14년에 고르게 나눈다)
+function bigExcelBook(entryCount: number): Book {
+  const members = Array.from({ length: BIG_MEMBER_COUNT }, (_, index) => bigMember(index))
+  const ledgers: Ledger[] = Array.from({ length: BIG_YEAR_COUNT }, (_, offset) => {
+    const year = BIG_FIRST_YEAR + offset
+    return { year, carryover: 100_000 + offset * 10_000, monthlyFee: bigFee(year), entries: [] }
+  })
+  for (let index = 0; index < entryCount; index += 1) {
+    const target = ledgers[Math.floor((index * BIG_YEAR_COUNT) / entryCount)]
+    target.entries.push(bigEntry(index, target.year, members))
+  }
+  return book(ledgers, { id: bigId(3, 1), name: '한랑드림', members, dues: { startMonth: '2026-01' } })
+}
+
+// 큰 장부 하나와 복구 코드가 든 v4 저장 데이터 (entryCount 기본 1,100줄)
+export function bigExcelData(recoveryCode: string, entryCount: number = BIG_ENTRY_COUNT): StoredData {
+  const target = bigExcelBook(entryCount)
+  return { schemaVersion: CURRENT_SCHEMA_VERSION, books: [target], settings: { lastBookId: target.id, recoveryCode } }
 }
 
 // PLANS.md 6장 예시 숫자(수입 1,777,203 / 지출 1,994,780 / 잔액 152,905)를 재현하도록 만든 1년치 기록.

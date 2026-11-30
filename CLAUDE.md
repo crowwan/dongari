@@ -162,7 +162,7 @@ node scripts/keep-rescue.mjs --which                                            
 - `--file <keep/<id>.json 경로>`: 백업 레포 파일(겉봉투 그대로)을 푼다. 다른 옵션과 같이 못 쓰고, 파일은 코드를 묻기 전에 읽는다. 파일 이름이 이 코드의 `<id>.json` 이 아니면 "이 코드의 파일이 아니에요. 이 코드의 파일은 백업 레포의 keep/1a2b3c4d….json 이에요"(id 앞 8자)로 멈춘다 — 어느 파일인지 모르면 아무 파일로 한 번 돌려 찾는다. 지난 주 모습은 백업 레포 README "되살리는 법"(이름은 `<id>.json` 그대로).
 - `--which`(SPEC-012): 코드를 물어 서버 이름(`keepIdOf`) 앞 8자 한 줄만 찍는다(예 `aaa97843`). 보관 지켜보기 요약·기기 이름표(`devices.json`)에서 그 폰이 어느 기기인지 알 때 쓴다. 서버를 부르지 않고 파일도 만들지 않으며, 다른 옵션과 같이 못 쓴다. 형식이 틀린 코드는 다른 일과 같이 거절한다.
 - 코드는 인자(`node scripts/keep-rescue.mjs HK7M-…`)로도 되지만 셸 기록에 남으니 표준 입력을 쓴다. 출력에 코드는 찍히지 않는다.
-- 레포 밖 `~/Downloads`(없으면 홈)에 기록 파일을 만들고 꺼낸 사본·전체 경로·보관 시각·장부 이름·기록 건수를 찍는다. 이름은 최신본 `우리장부-기록-YYYY-MM-DD-최신.txt`(보관한 날, 한국 시간 — 같은 날 `--day` 파일과 겹치지 않게, #186), `--day` 는 `우리장부-기록-YYYY-MM-DD.txt`, `--month` 는 `우리장부-기록-YYYY-MM.txt`, `--file` 은 `우리장부-기록-YYYY-MM-DD-주간사본.txt`. 다른 폴더는 `RESCUE_DIR=… ` 로. 같은 이름 파일이 있으면 덮어쓰지 않고 멈춘다.
+- 레포 밖 `~/Downloads`(없으면 홈)에 기록 파일을 만들고 꺼낸 사본·전체 경로·보관 시각·장부 이름·기록 건수를 찍는다. 이름은 최신본 `우리장부-기록-YYYY-MM-DD-최신.txt`(보관한 날, 한국 시간 — 같은 날 `--day` 파일과 겹치지 않게, #186), `--day` 는 `우리장부-기록-YYYY-MM-DD.txt`, `--month` 는 `우리장부-기록-YYYY-MM.txt`, `--file` 은 `우리장부-기록-YYYY-MM-DD-주간사본.txt`. 다른 폴더는 `RESCUE_DIR=… ` 로. 같은 이름 파일이 있으면 덮어쓰지 않고 멈춘다. 파일 내용은 보관본 글 그대로라, #212 뒤 앱이 올린 사본은 들여쓰기 없는 한 줄 JSON 이고 그 전 사본은 들여쓰기가 있다 — 둘 다 [기록 파일 불러오기]로 똑같이 열린다.
 - 파일에는 그 사람 장부 전체와 복구 코드가 평문으로 들어 있다. 레포는 공개라 레포 안에 두지 않는다(`.gitignore` 에 `우리장부-기록-*.txt` 를 넣어 두었지만 안전망일 뿐).
 - 이 파일을 카톡으로 보내 앱 설정의 [기록 파일 불러오기]로 열게 한다. 불러오면 파일 속 복구 코드로 자동 보관이 같은 자리를 이어 쓴다.
 - **다 보냈으면 파일을 지운다** (복구 코드가 들어 있음).
@@ -233,7 +233,7 @@ src/
 ├── styles/      tokens.css (디자인 토큰, 값의 유일한 기준), font.css + fonts/ (Pretendard 가변 서브셋, scripts/subset-font.py 로 만든다)
 ├── catalog/     디자인 카탈로그 `/#/dev/catalog` (개발 모드 전용, 프로덕션 번들 제외)
 ├── devtools/    개발 확인 화면 `/#/dev/env` (개발 모드·미리보기 빌드 전용, 본 주소 번들 제외, SPEC-009 #141), [오류 내 보기] 표시 crashRequest·일부러 그리기 오류 DevCrash (SPEC-012 AC-11 #203)
-└── test/        Vitest 설정, 여러 테스트가 같이 쓰는 장부 기록(ledgerFixtures: v1 예시 1년치, 장부·저장 데이터 만들기, v4 회비 칸이 든 장부 duesBook·그 저장 데이터 duesData, 저장 전 가드(#172)에 걸리는 낸 분 PAYERS_OFF_AMOUNT(합 ≠ 금액)·PAYERS_OFF_ROSTER(명단에 없는 번호)·두 경우 목록 BROKEN_PAYERS), 지어낸 엑셀 표(excelFixtures: 입출금내역·회비내역 시트 모양 — 회비내역은 이모 엑셀 모양과 앱이 내보낸 9절 모양, 실제 엑셀은 넣지 않음)
+└── test/        Vitest 설정, 여러 테스트가 같이 쓰는 장부 기록(ledgerFixtures: v1 예시 1년치, 장부·저장 데이터 만들기, v4 회비 칸이 든 장부 duesBook·그 저장 데이터 duesData, 저장 전 가드(#172)에 걸리는 낸 분 PAYERS_OFF_AMOUNT(합 ≠ 금액)·PAYERS_OFF_ROSTER(명단에 없는 번호)·두 경우 목록 BROKEN_PAYERS, 엑셀 14년 치만 한 큰 장부 bigExcelData — 내역 1,100줄·회원 33명·엑셀 글, 보관본 크기 시험용 #212), 지어낸 엑셀 표(excelFixtures: 입출금내역·회비내역 시트 모양 — 회비내역은 이모 엑셀 모양과 앱이 내보낸 9절 모양, 실제 엑셀은 넣지 않음)
 public/icons/  앱 아이콘 (scripts/make-icons.mjs 가 토큰 색으로 만든다)
 scripts/       아이콘·글꼴 만들기, 보관본 꺼내기(keep-rescue.mjs + 풀기 keepRescue.ts, 개발자가 손으로, --which 는 기기 앞 8자), 보관본 들여다보기(keep-view.mjs 로컬 서버 127.0.0.1:7788 + 순수 함수 keepView.ts(목록·겉 정보·풀기, 구조·표·비교) + 페이지 keep-view/index.html, 페이지는 keepView.ts·keepRescue.ts 를 타입만 지워 받아 브라우저에서 푼다, SPEC-013), 엑셀 조각 검사(check-excel-bundle.mjs + 판정 excelBundle.ts, npm run build 끝에서 돈다), ops/keep-backup 스크립트 테스트(keepBackupPlan.test.ts·keepWatch.test.ts)
 worker/        자동 보관 서버 (Cloudflare Worker + KV, 따로 있는 패키지). src/index.ts 진입점(기본 내보내기만), src/keep.ts 요청 처리, wrangler.toml

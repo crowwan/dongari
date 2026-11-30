@@ -33,18 +33,29 @@ function localDate(now: Date): string {
   return `${now.getFullYear()}-${twoDigits(now.getMonth() + 1)}-${twoDigits(now.getDate())}`
 }
 
+// 파일·보관본에 담는 데이터: 전체 저장 데이터에 마지막 백업 시각만 만든 때로.
+// 새 폰에서 불러온 직후 백업 안내가 뜨지 않게 (SPEC-002 #38). 기기 데이터는 바꾸지 않는다
+function backupContents(data: StoredData, now: Date): StoredData {
+  return { ...data, settings: { ...data.settings, lastBackupAt: now.toISOString() } }
+}
+
 // 확장자는 .txt: 안드로이드 크롬·삼성 인터넷은 .json 파일을 공유 화면으로 보내지 않는다 (SPEC-002 변경 이력 #8).
 // 내용은 JSON 이고, 메모 앱으로 열어도 읽히게 두 칸 들여쓰기로 줄을 나눈다.
-// 파일의 마지막 백업 시각은 그 파일을 만든 시각: 새 폰에서 불러온 직후 백업 안내가 뜨지 않게 (SPEC-002 #38).
-// 기기 데이터는 바꾸지 않는다 — 기기의 마지막 백업은 보내기에 성공했을 때만 남긴다
+// 기기의 마지막 백업은 보내기에 성공했을 때만 남긴다
 export function createBackup(data: StoredData, now: Date): BackupFile {
-  const contents: StoredData = { ...data, settings: { ...data.settings, lastBackupAt: now.toISOString() } }
   return {
     // 앱 이름 기준 (SPEC-005 "우리 장부") + 화면 말 "기록 파일" (SPEC-006 v2.6). 파일 이름이라 띄어쓰기 없이.
     // 불러오기는 파일 이름을 보지 않아 예전 이름(우리장부-백업-…)도 그대로 열린다
     fileName: `우리장부-기록-${localDate(now)}.txt`,
-    text: JSON.stringify(contents, null, 2),
+    text: JSON.stringify(backupContents(data, now), null, 2),
   }
+}
+
+// 자동으로 지키기 보관본에 넣는 글 (SPEC-006, #212): 기록 파일과 같은 데이터를 들여쓰기·줄바꿈 없는 JSON 으로.
+// 사람이 열어 보지 않는 암호문이라 줄을 나눌 까닭이 없고, 들여쓰기가 크기를 두 배 가까이 늘려 큰 장부가 1MB 를 넘었다.
+// 읽기는 기록 파일과 같은 readBackup 이라 예전 앱·꺼내기·들여다보기도 그대로 읽는다
+export function createKeepText(data: StoredData, now: Date): string {
+  return JSON.stringify(backupContents(data, now))
 }
 
 function summarize(data: StoredData): BackupSummary {
