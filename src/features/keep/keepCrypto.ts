@@ -60,7 +60,7 @@ async function keepKeyOf(code: string): Promise<CryptoKey> {
   ])
 }
 
-// 평문(백업 파일 내용)을 암호화한 본문. iv 는 매번 새로 뽑는다
+// 평문(보관본 글 — 기록 파일과 같은 데이터의 JSON, storage/backup createKeepText)을 암호화한 본문. iv 는 매번 새로 뽑는다
 export async function sealKeep(code: string, plain: string, savedAt: string): Promise<KeepEnvelope> {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
   const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await keepKeyOf(code), new TextEncoder().encode(plain))

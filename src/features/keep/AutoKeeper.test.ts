@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CURRENT_SCHEMA_VERSION, type StoredData } from '../../domain/types'
-import { book, duesBook, ledger } from '../../test/ledgerFixtures'
+import { createBackup, readBackup } from '../../storage/backup'
+import { BIG_ENTRY_COUNT, bigExcelData, book, duesBook, ledger } from '../../test/ledgerFixtures'
 import type { AppError } from '../errors/appErrors'
 import { AppErrorRecorder } from '../errors/AppErrorRecorder'
 import type { AppErrorStore } from '../errors/appErrorStore'
 import { AutoKeeper, type KeepState, type KeepStateStore } from './AutoKeeper'
 import { keepIdOf, openKeep, type KeepEnvelope } from './keepCrypto'
-import type { KeepPutResult, KeepServer, KeepStatus } from './keepServer'
+import { fetchKept } from './keepRestore'
+import { createKeepServer, KEEP_SIZE_LIMIT, type KeepPutResult, type KeepServer, type KeepStatus } from './keepServer'
 
 const CODE = 'HK7M-29QF-MX4P-8R2D'
 const START = new Date('2026-10-13T00:00:00.000Z')
@@ -632,5 +634,110 @@ describe('SPEC-012 AC-8 오류가 생기면 상태 신호를 바로 보낸다', 
     app.keeper.saved(stored())
     await app.keeper.reportErrors()
     expect(app.calls).toEqual(['status'])
+  })
+})
+
+describe('SPEC-006 #212 큰 장부 보관본', () => {
+  // 겉봉투 크기: 보관 서버에 보내는 JSON 의 UTF-8 바이트 (keepServer 가 1MB 와 견주는 것과 같은 잣대)
+  const envelopeBytes = (envelope: KeepEnvelope) => new TextEncoder().encode(JSON.stringify(envelope)).byteLength
+
+  // 앱을 열어 보관기가 올린 첫 보관본
+  async function keptOnOpen(data: StoredData) {
+    const fake = fakeServer()
+    const keeper = new AutoKeeper({ server: fake.server, store: memoryStore(), now: () => START })
+    await keeper.start(data)
+    expect(fake.puts).toHaveLength(1)
+    return { server: fake.server, envelope: fake.puts[0].envelope }
+  }
+
+  it('엑셀 14년 치만 한 장부(내역 1,100줄·회원 33명·엑셀 글)도 겉봉투가 1MB 의 70% 아래다', async () => {
+    const { envelope } = await keptOnOpen(bigExcelData(CODE))
+
+    expect(envelopeBytes(envelope)).toBeLessThan(KEEP_SIZE_LIMIT * 0.7)
+  })
+
+  it('올리는 글은 들여쓰기 없는 JSON 이고, 겉봉투 모양은 v: 1 그대로다', async () => {
+    const { envelope } = await keptOnOpen(bigExcelData(CODE))
+
+    expect(Object.keys(envelope).sort()).toEqual(['data', 'iv', 'savedAt', 'v'])
+    expect(envelope.v).toBe(1)
+    const plain = await openKeep(CODE, envelope)
+    expect(plain).not.toContain('\n')
+    expect(plain).toBe(JSON.stringify(JSON.parse(plain ?? 'null')))
+  })
+
+  it('[복구 코드로 불러오기]로 받으면 기록 파일과 같은 데이터다 (예전 앱도 같은 길 — 풀기 → readBackup — 으로 읽는다)', async () => {
+    const data = bigExcelData(CODE)
+    const { server, envelope } = await keptOnOpen(data)
+    const holding: KeepServer = { ...server, get: async () => ({ status: 'found', envelope }) }
+
+    const result = await fetchKept(holding, CODE)
+
+    const file = readBackup(createBackup(data, START).text)
+    if (result.status !== 'found' || !file.ok) throw new Error('받지 못했다')
+    expect(result.data).toEqual(file.data)
+    expect(result.summary).toEqual({ bookCount: 1, entryCount: BIG_ENTRY_COUNT })
+  })
+})
+
+describe('SPEC-006 #212 1MB 를 넘어 못 올리던 폰(tooLarge)이 새 앱으로 열리면', () => {
+  const NOW = new Date('2026-12-02T00:00:00.000Z')
+  // 11-25 에 1MB 를 넘어 올리지 못한 뒤 그대로인 기기 상태
+  const STUCK: KeepState = {
+    enabled: true,
+    lastKeptAt: '2026-11-24T09:00:00.000Z',
+    pendingSince: '2026-11-25T09:08:00.000Z',
+    tooLarge: true,
+  }
+  // 1MB 를 넘던 장부: 엑셀 14년 치에 내역을 더 적어 1,300줄 (들여쓰기 있는 글이면 겉봉투 약 1.08MB)
+  const grown = () => bigExcelData(CODE, 1_300)
+
+  // 보관 서버 대신 fetch: 올린 본문·상태 신호를 적어 두고 204 로 답한다. online 이 거짓이면 닿지 못한다
+  function openPhone() {
+    const kept: string[] = []
+    const statuses: unknown[] = []
+    const net = { online: true }
+    const fetchFn: typeof fetch = async (input, init) => {
+      if (!net.online) throw new TypeError('Failed to fetch')
+      const body = typeof init?.body === 'string' ? init.body : ''
+      if (String(input).includes('/v1/status/')) statuses.push(JSON.parse(body))
+      else kept.push(body)
+      return new Response(null, { status: 204 })
+    }
+    const store = memoryStore(STUCK)
+    const keeper = new AutoKeeper({ server: createKeepServer('https://keep.example.dev', fetchFn), store, now: () => NOW, appVersion: '2.9.0' })
+    return { net, kept, statuses, store, keeper }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('앱을 열 때 다시 올리고, 올라가면 tooLarge 가 지워지고 상태 신호도 tooLarge: false 다', async () => {
+    const { kept, statuses, store, keeper } = openPhone()
+
+    await keeper.start(grown())
+
+    expect(kept).toHaveLength(1)
+    expect(store.saved).toEqual({ enabled: true, lastKeptAt: NOW.toISOString() })
+    expect(statuses).toEqual([{ v: 2, enabled: true, lastKeptAt: NOW.toISOString(), tooLarge: false, appVersion: '2.9.0' }])
+  })
+
+  it('앱을 열 때 못 올렸으면(인터넷 없음) tooLarge 가 남고, 다음 저장 때 올라가면 지워진다', async () => {
+    const { net, kept, store, keeper } = openPhone()
+    net.online = false
+    await keeper.start(grown())
+    expect(store.saved).toEqual(STUCK)
+
+    net.online = true
+    keeper.saved(grown())
+    await vi.advanceTimersByTimeAsync(10_000)
+    await keeper.idle()
+
+    expect(kept).toHaveLength(1)
+    expect(store.saved).toEqual({ enabled: true, lastKeptAt: NOW.toISOString() })
   })
 })
