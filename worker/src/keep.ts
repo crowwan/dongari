@@ -467,7 +467,11 @@ function bytesOf(metadata: unknown): number | undefined {
 // 최신본이 1,000개를 넘으면 내보내기가 503 이라 보관 지켜보기가 "서버 밖 사본이 N일째 없어요"로 따로 알린다.
 // 같은 까닭으로 list 자체가 실패해도(KV 오류) 빈 Map — 요약은 keptBytes 칸 없이 200 이다 (#221 리뷰)
 async function keptBytesOf(store: KeepStore): Promise<Map<string, number>> {
-  const listed = await store.list({ prefix: LATEST_PREFIX }).catch(() => undefined)
+  // 버리기 전에 Worker 로그에 남긴다: 칸이 없는 까닭이 KV 장애인지 "아직 다시 보관하지 않은 기기"인지 가를 수 있게 (#222 리뷰)
+  const listed = await store.list({ prefix: LATEST_PREFIX }).catch((error: unknown) => {
+    console.error('요약: 최신본 목록(keep:)을 읽지 못해 keptBytes 를 뺐어요', error)
+    return undefined
+  })
   const sizes = new Map<string, number>()
   if (listed === undefined) return sizes
   for (const { name, metadata } of listed.keys) {

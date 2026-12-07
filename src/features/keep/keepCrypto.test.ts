@@ -134,6 +134,32 @@ describe('SPEC-014 보관본 압축 (겉봉투 v2)', () => {
     expect(await openKeep(CODE, { ...gzipV2, data: btoa('broken data') })).toBeUndefined()
   })
 
+  it('압축 기능이 있어도 압축하다 실패하면(앱 안 웹뷰 등) 압축 없이 v1 으로 잠그고, 풀면 같은 글이다', async () => {
+    // 압축 기능은 있지만 쓰기에서 던지는 브라우저
+    class WriteFailingGzip {
+      readonly readable = new ReadableStream<Uint8Array<ArrayBuffer>>()
+      readonly writable = new WritableStream<BufferSource>({
+        write() {
+          throw new Error('압축하지 못했어요')
+        },
+      })
+    }
+    // 만들기부터 던지는 브라우저
+    class ConstructFailingGzip extends WriteFailingGzip {
+      constructor() {
+        super()
+        throw new Error('압축 기능을 쓸 수 없어요')
+      }
+    }
+
+    for (const Gzip of [WriteFailingGzip, ConstructFailingGzip]) {
+      const envelope = await sealKeep(CODE, LEDGER_TEXT, SAVED_AT, { CompressionStream: Gzip })
+
+      expect(envelope.v).toBe(1)
+      expect(await openKeep(CODE, envelope)).toBe(LEDGER_TEXT)
+    }
+  })
+
   it('풀 때 압축 풀기 기능이 없으면(예전 브라우저) v2 는 풀 수 없는 보관본과 같다', async () => {
     const envelope = await sealKeep(CODE, PLAIN, SAVED_AT, { CompressionStream })
     vi.stubGlobal('DecompressionStream', undefined)

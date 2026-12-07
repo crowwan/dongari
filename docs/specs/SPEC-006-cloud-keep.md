@@ -36,7 +36,7 @@ updated: 2026-12-07
 
 - 저장할 때마다 10초 모아서 한 번 올린다(연달아 적기 중 여러 번 올리지 않게). 10초는 그 묶음의 첫 저장부터 센다 — 계속 적어도 미뤄지지 않는다. 앱을 닫거나 화면을 떠날 때(`visibilitychange` hidden) 남은 것이 있으면 바로 올린다.
 - 올리는 것은 기록 파일과 같은 데이터(모든 장부 + 복구 코드)를 들여쓰기·줄바꿈 없는 JSON 으로 만들어 암호화한 것이다(#212 — 들여쓰기가 크기를 두 배 가까이 늘려 엑셀 14년 치 장부가 1MB 를 넘었다. 기록 파일은 그대로 들여쓰기한다). 그 안 마지막 백업 시각은 보관한 때(백업 파일과 같이 — 불러온 직후 30일 백업 안내가 뜨지 않게). 읽기는 기록 파일과 같은 검증(`readBackup`)이라 #212 전에 올린 들여쓰기 있는 보관본도 그대로 읽힌다.
-  - (v2.9.1 SPEC-014 #219) 브라우저에 압축 기능(`CompressionStream`)이 있으면 이 글을 gzip 으로 줄인 뒤 암호화해 겉봉투 `v: 2` 로 올린다(없으면 그대로 `v: 1`). 읽는 곳은 겉봉투의 `v` 를 보고 v1·v2 를 모두 읽는다.
+  - (v2.9.1 SPEC-014 #219) 브라우저에 압축 기능(`CompressionStream`)이 있으면 이 글을 gzip 으로 줄인 뒤 암호화해 겉봉투 `v: 2` 로 올린다(없거나 압축하다 실패하면 그대로 `v: 1`). 읽는 곳은 겉봉투의 `v` 를 보고 v1·v2 를 모두 읽는다.
 - 인터넷이 없거나 실패하면 조용히 기다렸다가 다음 저장·앱 열기·연결 회복(`online`) 때 다시 올린다. 실패했다고 혼자 다시 시도하지 않는다.
 - 이 버전을 처음 연 폰(한 번도 보관하지 않음)은 장부가 있으면 앱을 열 때 바로 올린다.
 - 7일 넘게 한 번도 보관하지 못했으면 장부 위에 안내 띠: "인터넷에 연결되면 기록을 자동으로 보관해요. 7일째 보관하지 못했어요" (백업 안내와 같은 자리, 같은 모양).
@@ -278,7 +278,7 @@ updated: 2026-12-07
   - `recoveryCode.ts`: 31자(`23456789ABCDEFGHJKMNPQRSTUVWXYZ`) 중 `crypto.getRandomValues`, 바이트 248 이상은 버려 고르게. 저장 모양은 줄표 넣은 19자. 읽을 때(`normalizeRecoveryCode`) 대문자로 바꾸고 영숫자 밖은 지운 뒤 16자·쓰는 글자인지 본다.
   - 저장 데이터: `settings.recoveryCode?`(선택 문자열, `schemaVersion` 3 그대로 — ADR 001 "스키마 버전을 올리는 기준": 옛 앱은 모르는 칸을 보지 않고 펼쳐 저장해 남긴다). 형식이 틀리면 깨진 데이터로 보지 않고 새 코드로 바꾼다. 처음 열 때 만들기는 진입점(`startKeep.withStartupRecoveryCode`), 첫 장부·불러오기는 `useLedger`.
   - `keepCrypto.ts`: 줄표 넣은 코드 글자를 원재료로 HKDF(SHA-256, 소금 `dongari-keep-v1`) — info `keep-id` 256비트 → 64자 소문자 16진수 이름, info `keep-key` → AES-GCM 256 키(꺼낼 수 없음). iv 12바이트를 매번 새로. 본문 `{ v, savedAt, iv, data }`(base64).
-    - (SPEC-014 #219) 겉봉투 모양: `v: 1` 은 보관본 글(UTF-8)을 그대로 잠근 것, `v: 2` 는 그 글을 gzip(`CompressionStream('gzip')`)으로 줄인 바이트를 잠근 것이다. 칸은 둘이 같다. `sealKeep(code, 글, 보관한 때, 브라우저 = globalThis)` 가 브라우저의 `CompressionStream` 이 있으면 v2, 없으면 v1(시험에서 브라우저 기능을 바꿔 끼운다). `openKeep` 은 `v === 2` 면 복호화한 바이트를 `DecompressionStream('gzip')` 으로 한 번 더 풀고, 망가진 gzip·압축 풀기 기능이 없는 브라우저면 다른 풀기 실패와 같이 `undefined`.
+    - (SPEC-014 #219) 겉봉투 모양: `v: 1` 은 보관본 글(UTF-8)을 그대로 잠근 것, `v: 2` 는 그 글을 gzip(`CompressionStream('gzip')`)으로 줄인 바이트를 잠근 것이다. 칸은 둘이 같다. `sealKeep(code, 글, 보관한 때, 브라우저 = globalThis)` 가 브라우저의 `CompressionStream` 이 있으면 v2, 없거나 만들거나 쓰다 던지면(앱 안 웹뷰 등, #222 리뷰) v1(시험에서 브라우저 기능을 바꿔 끼운다). `openKeep` 은 `v === 2` 면 복호화한 바이트를 `DecompressionStream('gzip')` 으로 한 번 더 풀고, 망가진 gzip·압축 풀기 기능이 없는 브라우저면 다른 풀기 실패와 같이 `undefined`.
   - `keepServer.ts`: `fetch` 클라이언트. 본문(v2 면 압축한 겉봉투 JSON)이 1MB 를 넘으면 보내지 않음, 413 도 "너무 큼". 받기는 서버에 닿지 못함(`offline`) / 404(`not-found`) / 그 밖(`failed`) 을 나눈다. 받은 본문은 `v` 1·2 만 겉봉투로 본다(그 밖은 `failed`, SPEC-014).
   - `AutoKeeper.ts`: `saved(data)`(저장 알림, 첫 저장부터 10초 타이머) / `start(data)`(앱 열기: 밀린 것이 있거나 한 번도 보관하지 않았으면 바로) / `flush()`(hidden·online) / `setEnabled` / `forget()`(DELETE). 상태 `{ enabled, lastKeptAt?, pendingSince?, tooLarge? }` 는 `localStorage` `dongari:keep`(`keepStateStore.ts`, 깨지면 처음 상태 = 켜짐). 올리는 중에 온 저장은 그 시각을 밀린 때로 남겨 다음 묶음에. 화면은 `useSyncExternalStore` 로 상태를 듣는다.
   - `storage/NotifyingRepository.ts`: 저장소를 감싸 `save`·`restore` 성공 때만 알린다(읽기 전용·실패는 알리지 않음).

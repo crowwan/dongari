@@ -102,11 +102,20 @@ const result =
     : await rescueKeep(code, keepUrl, fetchFn, command.target)
 if (!result.ok) fail(result.message)
 
+// 기록 파일 글(두 칸 들여쓰기)은 파일 쓰기 전에 만든다 — 실패를 "파일을 쓰지 못했어요"로 잘못 보이지 않게 (#222 리뷰).
+// 풀린 글은 이미 JSON 으로 읽혀 실패할 일은 없지만, 실패하면 오류 글(풀린 글 조각이 들어갈 수 있음)은 찍지 않는다
+let fileContent = ''
+try {
+  fileContent = rescueFileText(result.plain)
+} catch {
+  fail('기록 파일 글을 만들지 못했어요 (풀린 보관본이 JSON 이 아니에요)')
+}
+
 const home = homedir()
 const filePath = join(rescueDir(process.env, home, existsSync(join(home, 'Downloads'))), rescueFileName(result.savedAt, source))
 try {
   // wx: 이미 있으면 실패 — 전에 꺼낸 다른 사람 파일을 덮지 않게
-  writeFileSync(filePath, rescueFileText(result.plain), { flag: 'wx' })
+  writeFileSync(filePath, fileContent, { flag: 'wx' })
 } catch (error) {
   if (error?.code === 'EEXIST') fail(`${filePath} 가 이미 있어요. 옮기거나 지운 뒤 다시 해 주세요`)
   fail(`${filePath} 를 쓰지 못했어요 (${error?.code ?? '알 수 없는 오류'})`)

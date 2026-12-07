@@ -76,8 +76,20 @@ async function streamBytes(bytes: Uint8Array<ArrayBuffer>, stream: CompressionSt
   return new Uint8Array(out)
 }
 
+// gzip 으로 줄인 바이트. 압축 기능이 없거나, 있어도 만들거나 쓰다 던지면(앱 안 웹뷰 등) undefined
+async function gzipBytes(text: Uint8Array<ArrayBuffer>, browser: BrowserCompression): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const Gzip = browser.CompressionStream
+  if (Gzip === undefined) return undefined
+  try {
+    return await streamBytes(text, new Gzip('gzip'))
+  } catch {
+    return undefined
+  }
+}
+
 // 평문(보관본 글 — 기록 파일과 같은 데이터의 JSON, storage/backup createKeepText)을 암호화한 본문. iv 는 매번 새로 뽑는다.
-// 브라우저에 압축 기능이 있으면 gzip 으로 줄여 잠그고 v2, 없으면 그대로 잠그고 v1 (SPEC-014)
+// 브라우저에 압축 기능이 있으면 gzip 으로 줄여 잠그고 v2, 없거나 압축하다 실패하면 그대로 잠그고 v1 (SPEC-014) —
+// 압축 실패로 보관이 통째로 실패해 폰이 계속 밀린 채로 남지 않게
 export async function sealKeep(
   code: string,
   plain: string,
@@ -86,10 +98,9 @@ export async function sealKeep(
 ): Promise<KeepEnvelope> {
   const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
   const text = new TextEncoder().encode(plain)
-  const Gzip = browser.CompressionStream
-  const body = Gzip === undefined ? text : await streamBytes(text, new Gzip('gzip'))
-  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await keepKeyOf(code), body)
-  return { v: Gzip === undefined ? 1 : 2, savedAt, iv: toBase64(iv), data: toBase64(new Uint8Array(cipher)) }
+  const gzipped = await gzipBytes(text, browser)
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await keepKeyOf(code), gzipped ?? text)
+  return { v: gzipped === undefined ? 1 : 2, savedAt, iv: toBase64(iv), data: toBase64(new Uint8Array(cipher)) }
 }
 
 // 본문을 푼다. v2 면 푼 바이트를 gzip 풀기로 한 번 더 푼다.
