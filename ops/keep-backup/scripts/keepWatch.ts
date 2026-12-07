@@ -5,6 +5,7 @@
 // SPEC-012(#201): 비공개 백업 레포(crowwan/dongari-keep-backup)에서 돈다. 레포 맨 위 devices.json(기기 이름표)으로
 // 기기를 `엄마 폰 (aaa97843)` 처럼 보이고, 이름 없는 기기·요약에 없는 이름표 기기는 경고, 이름표 모양이 틀리면 실패.
 // SPEC-012(#202): 요약의 기기마다 실린 앱 오류 목록(errors)도 판정한다. 마지막 때가 36시간 안인 줄은 실패, 나머지는 "앱 오류" 표에만.
+// SPEC-014(#218): 요약의 기기마다 실린 최신본 크기(keptBytes)가 한도의 90% 를 넘으면 실패, 70% 를 넘으면 경고. 표 "크기" 칸에 크기·% 를 보인다.
 // 원본은 dongari 레포 ops/keep-backup/ — 시험은 dongari scripts/keepWatch.test.ts.
 // 워크플로는 scripts/keep-watch.mjs 가 이 파일을 그대로 불러 쓴다(Node 24 가 타입만 지우고 실행, 빌드 없음).
 // 그래서 타입 지우기로 없어지는 문법만 쓴다(enum·namespace 없음, tsconfig erasableSyntaxOnly).
@@ -18,6 +19,12 @@ export const SILENT_LIMIT_MS = 30 * DAY_MS
 export const EXPORT_LIMIT_MS = 8 * DAY_MS
 // 예약 실행이 늦거나 하루 빠져도 놓치지 않게 하루 반 (대신 같은 오류로 메일이 두 번 올 수 있다, SPEC-012)
 export const APP_ERROR_LIMIT_MS = 36 * HOUR_MS
+// 보관본 크기 한도(바이트): 앱이 보내기 전에 재는 값·서버 413 상한과 같다 (dongari keepServer.ts KEEP_SIZE_LIMIT, worker MAX_BODY_BYTES)
+export const KEEP_SIZE_LIMIT = 1_048_576
+// 한도 대비 이만큼을 넘으면 경고·실패 (SPEC-014 2절). 90% 실패는 앱을 고칠 때까지 매일 메일이 와도 그대로 둔다(사용자 2026-12-07)
+export const SIZE_WARN_RATIO = 0.7
+export const SIZE_FAIL_RATIO = 0.9
+const KIB = 1024
 const KST_OFFSET_MS = 9 * HOUR_MS
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
 
@@ -91,6 +98,8 @@ export interface DeviceReport {
   appVersion: string
   // 앱 오류 목록. 이 칸을 모르는 예전 서버(#202 배포 전)면 빈 목록
   errors: AppErrorReport[]
+  // 서버에 있는 그 기기 최신본 크기(바이트, SPEC-014). 예전 서버이거나 크기를 모르는 예전 최신본이면 없다
+  keptBytes?: number
   // 이름표(devices.json)에서 붙인 이름. 서버 답에는 없다
   name?: string
 }
@@ -150,16 +159,21 @@ function toAppErrors(value: unknown): AppErrorReport[] | null {
   return errors
 }
 
+// keptBytes 칸: 없거나 0 이상 정수 (null 은 틀림)
+function isOptionalByteCount(value: unknown): value is number | undefined {
+  return value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0)
+}
+
 function toDevice(value: unknown): DeviceReport | null {
   if (!isRecord(value)) return null
-  const { id, seenAt, enabled, pendingSince, lastKeptAt, tooLarge, appVersion } = value
+  const { id, seenAt, enabled, pendingSince, lastKeptAt, tooLarge, appVersion, keptBytes } = value
   if (typeof id !== 'string' || id.length === 0) return null
   if (!isIsoDate(seenAt) || typeof enabled !== 'boolean' || typeof tooLarge !== 'boolean') return null
   if (!isOptionalIsoDate(pendingSince) || !isOptionalIsoDate(lastKeptAt)) return null
-  if (typeof appVersion !== 'string') return null
+  if (typeof appVersion !== 'string' || !isOptionalByteCount(keptBytes)) return null
   const errors = toAppErrors(value.errors)
   if (!errors) return null
-  return { id, seenAt, enabled, pendingSince, lastKeptAt, tooLarge, appVersion, errors }
+  return { id, seenAt, enabled, pendingSince, lastKeptAt, tooLarge, appVersion, errors, keptBytes }
 }
 
 // export 칸: null 이나 칸 없음(이 칸을 모르는 예전 서버, #186 배포 전)은 내보낸 적 없음(null), 모양이 틀리면 undefined
@@ -171,7 +185,7 @@ function toExport(value: unknown): ExportReport | null | undefined {
   return { lastAt: value.lastAt, count }
 }
 
-// 서버 요약 형식 `{ now, devices: [{ …, errors? }], export? }` 이 맞으면 Report, 하나라도 틀리면 null
+// 서버 요약 형식 `{ now, devices: [{ …, errors?, keptBytes? }], export? }` 이 맞으면 Report, 하나라도 틀리면 null
 export function parseReport(body: unknown): Report | null {
   if (!isRecord(body) || !isIsoDate(body.now) || !Array.isArray(body.devices)) return null
   const lastExport = toExport(body.export)
@@ -285,17 +299,39 @@ function deviceSubject(id: string, name: string | undefined): string {
   return `${deviceText(id, name)} ${hasFinal ? '이' : '가'}`
 }
 
+// 천 단위 쉼표: 1003887 → 1,003,887 (실행기의 지역 설정과 상관없게 직접 넣는다)
+function withCommas(value: number): string {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+// 한도 대비 % (반올림한 정수). 경계 판정은 바이트로 하고, 이 값은 보이기만 한다
+function sizePercent(bytes: number): number {
+  return Math.round((bytes / KEEP_SIZE_LIMIT) * 100)
+}
+
+// 보관본 크기 (SPEC-014 2절): 한도의 90% 넘음은 실패, 70% 넘음은 경고. "넘음"이라 경계 값은 문제 아님.
+// 칸이 없으면(예전 서버·크기를 모르는 예전 최신본) 보지 않는다. 1MB 를 넘어 못 올린 것(tooLarge)과 겹쳐도 따로 적는다
+function judgeSize(device: DeviceReport, who: string): { failures: string[]; warnings: string[] } {
+  const bytes = device.keptBytes
+  if (bytes === undefined || bytes <= KEEP_SIZE_LIMIT * SIZE_WARN_RATIO) return { failures: [], warnings: [] }
+  const text = `${who} 보관본이 한도의 ${sizePercent(bytes)}%예요 (${withCommas(bytes)} / ${withCommas(KEEP_SIZE_LIMIT)} 바이트)`
+  if (bytes > KEEP_SIZE_LIMIT * SIZE_FAIL_RATIO) return { failures: [`${text}. 곧 보관하지 못해요`], warnings: [] }
+  return { failures: [], warnings: [text] }
+}
+
 function judgeDevice(device: DeviceReport, now: number): { failures: string[]; warnings: string[] } {
   const who = deviceText(device.id, device.name)
   const subject = deviceSubject(device.id, device.name)
+  const size = judgeSize(device, who)
   const failures: string[] = []
-  const warnings: string[] = []
+  const warnings: string[] = [...size.warnings]
 
   // 밀린 시간은 신호를 받은 때 기준이다. 앱을 안 열면 그 뒤 보관됐는지 알 수 없으니 (그때는 30일 경고로만 안다)
   if (device.pendingSince !== undefined && Date.parse(device.seenAt) - Date.parse(device.pendingSince) > PENDING_LIMIT_MS) {
     failures.push(`${subject} 3일 넘게 보관하지 못했어요 (밀린 때 ${formatKst(device.pendingSince)} KST)`)
   }
   if (device.tooLarge) failures.push(`${who} 의 기록이 1MB 를 넘어 보관하지 못했어요`)
+  failures.push(...size.failures)
   // 앱 오류: 마지막 때(폰 시각)가 요약 now 기준 앞뒤 36시간 안이면 실패. 정확히 36시간은 문제 아님.
   // now 보다 뒤(폰 시계가 앞섬)도 36시간 안일 때만 — 폰 시계가 크게 틀리면 실패로 잡지 않고 표에만 남는다 (SPEC-012 "판정의 한계", #209 리뷰)
   for (const error of device.errors) {
@@ -368,6 +404,13 @@ export function judgeReport(response: ReportResponse, deviceNames: DeviceNames):
   return { ...verdict, warnings: [...verdict.warnings, ...judgeNames(verdict.report.devices, deviceNames.names)] }
 }
 
+// 기기별 표 "크기" 칸: 1MB 를 넘어 못 올렸으면 지금처럼 "1MB 넘음", 서버 최신본 크기를 알면 `980KB · 96%`(KB 는 1,024 바이트), 모르면 -
+function sizeCell(device: DeviceReport): string {
+  if (device.tooLarge) return '1MB 넘음'
+  if (device.keptBytes === undefined) return '-'
+  return `${Math.round(device.keptBytes / KIB)}KB · ${sizePercent(device.keptBytes)}%`
+}
+
 function deviceRow(device: DeviceReport): string {
   const cells = [
     deviceLabel(device.id, device.name),
@@ -375,7 +418,7 @@ function deviceRow(device: DeviceReport): string {
     device.enabled ? '켜짐' : '꺼짐',
     device.pendingSince === undefined ? '-' : formatKst(device.pendingSince),
     device.lastKeptAt === undefined ? '-' : formatKst(device.lastKeptAt),
-    device.tooLarge ? '1MB 넘음' : '-',
+    sizeCell(device),
     plainText(device.appVersion),
   ]
   return `| ${cells.join(' | ')} |`

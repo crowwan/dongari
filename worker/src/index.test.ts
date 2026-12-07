@@ -65,6 +65,11 @@ function keepBody(overrides: Record<string, unknown> = {}): string {
   })
 }
 
+// 받은 본문의 바이트 수 (최신본 metadata bytes, SPEC-014)
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength
+}
+
 function request(
   method: string,
   options: {
@@ -175,7 +180,7 @@ describe('SPEC-006 자동 보관 서버 (Worker)', () => {
       const badBodies = [
         'not json',
         '[]',
-        keepBody({ v: 2 }),
+        keepBody({ v: 3 }),
         keepBody({ savedAt: '어제' }),
         keepBody({ savedAt: 123 }),
         keepBody({ iv: '' }),
@@ -868,7 +873,7 @@ describe('SPEC-011 보관본 날짜별 사본 (Worker)', () => {
       expect(store.ttls.get(`snap:${ID}:2026-11-20`)).toBe(DAY_TTL)
       expect(store.metadata.get(`snap:${ID}:2026-11-20`)).toEqual({ savedAt: '2026-11-20T14:00:00.000Z' })
       expect(store.values.get(`keep:${ID}`)).toBe(second)
-      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: '2026-11-20T15:30:00.000Z' })
+      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: '2026-11-20T15:30:00.000Z', bytes: byteLength(second) })
       expect(store.ttls.has(`keep:${ID}`)).toBe(false)
       // 같은 달이라 달 사본은 없다
       expect(keysStartingWith('month:')).toEqual([])
@@ -878,11 +883,12 @@ describe('SPEC-011 보관본 날짜별 사본 (Worker)', () => {
       // 한국 시간 11월 21일 00:30 → 23:30 (UTC 로는 11월 20일 → 21일)
       await putAt('2026-11-20T15:30:00.000Z', keepBody({ data: 'Zmlyc3Q=' }))
 
-      await putAt('2026-11-21T14:30:00.000Z', keepBody({ data: 'c2Vjb25k' }))
+      const second = keepBody({ data: 'c2Vjb25k' })
+      await putAt('2026-11-21T14:30:00.000Z', second)
 
       expect(keysStartingWith('snap:')).toEqual([])
       expect(keysStartingWith('month:')).toEqual([])
-      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: '2026-11-21T14:30:00.000Z' })
+      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: '2026-11-21T14:30:00.000Z', bytes: byteLength(second) })
     })
 
     it('사본은 그날 마지막으로 보관된 모습이고, 그 날 사본이 이미 있으면 덮어쓴다', async () => {
@@ -920,7 +926,7 @@ describe('SPEC-011 보관본 날짜별 사본 (Worker)', () => {
     it('형식이 틀려 받지 않은 PUT 은 사본도 만들지 않는다', async () => {
       await putAt('2026-11-20T14:00:00.000Z', keepBody())
 
-      const res = await putAt('2026-11-21T14:00:00.000Z', keepBody({ v: 2 }))
+      const res = await putAt('2026-11-21T14:00:00.000Z', keepBody({ v: 3 }))
 
       expect(res.status).toBe(400)
       expect([...store.values.keys()]).toEqual([`keep:${ID}`])
@@ -959,7 +965,7 @@ describe('SPEC-011 보관본 날짜별 사본 (Worker)', () => {
       expect(res.status).toBeGreaterThanOrEqual(500)
       expect(res.headers.get('Access-Control-Allow-Origin')).toBe(ORIGIN)
       expect(store.values.get(`keep:${ID}`)).toBe(first)
-      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: '2026-11-20T14:00:00.000Z' })
+      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: '2026-11-20T14:00:00.000Z', bytes: byteLength(first) })
     })
 
     it('달 사본 복사가 실패해도 최신본을 바꾸지 않고 5xx 로 답한다', async () => {
@@ -1343,6 +1349,244 @@ describe('SPEC-011 서버 밖 사본 내보내기 (Worker)', () => {
       const res = await getReport()
 
       expect(await res.json()).toHaveProperty('export', null)
+    })
+  })
+})
+
+describe('SPEC-014 보관본 v2 받기와 크기 (Worker)', () => {
+  let store: FakeKeepStore
+  const OTHER_ID = '0123456789abcdef'.repeat(4)
+  const THIRD_ID = 'c'.repeat(64)
+  const SIGNAL_AT = '2026-12-07T03:00:00.000Z'
+  const REPORT_AT = '2026-12-07T22:17:00.000Z'
+  const urlOf = (id: string) => `https://keep.example.workers.dev/v1/keep/${id}`
+
+  // 서버 시각과 토큰을 정해 두고 보낸다
+  const sendAt = (now: string, req: Request) =>
+    handleKeepRequest(req, { KEEP: store, REPORT_TOKEN: TOKEN, EXPORT_TOKEN }, () => new Date(now))
+  const putAt = (now: string, body: string, options: { url?: string; origin?: string } = {}) =>
+    sendAt(now, request('PUT', { body, ...options }))
+  const putStatusOf = (id: string) =>
+    sendAt(SIGNAL_AT, request('PUT', { url: `https://keep.example.workers.dev/v1/status/${id}`, body: statusBody() }))
+  const getAt = (now: string, url: string) => sendAt(now, request('GET', { url }))
+  const report = () => sendAt(REPORT_AT, request('GET', { url: REPORT_URL, origin: null, authorization: `Bearer ${TOKEN}` }))
+
+  // 요약의 기기 한 줄 (statusBody() 로 보낸 신호). keptBytes 는 줄 때만 칸이 있다
+  const deviceRow = (id: string, keptBytes?: number) => ({
+    id,
+    seenAt: SIGNAL_AT,
+    enabled: true,
+    pendingSince: '2026-10-14T03:00:00.000Z',
+    lastKeptAt: '2026-10-13T09:00:00.000Z',
+    tooLarge: false,
+    appVersion: '2.6.0',
+    errors: [],
+    ...(keptBytes === undefined ? {} : { keptBytes }),
+  })
+
+  // 압축해 잠근 보관본(v2) 겉봉투. 칸은 v1 과 같다
+  const v2Body = (overrides: Record<string, unknown> = {}) => keepBody({ v: 2, data: 'Z3ppcA==', ...overrides })
+
+  beforeEach(() => {
+    store = new FakeKeepStore()
+  })
+
+  describe('AC-6 겉봉투 v1·v2 를 받는다', () => {
+    it('v2 겉봉투를 받으면 204 를 주고 받은 JSON 그대로 저장하며, 받으면 그대로 준다', async () => {
+      const body = v2Body()
+
+      const res = await putAt(SIGNAL_AT, body)
+
+      expect(res.status).toBe(204)
+      expect(store.values.get(`keep:${ID}`)).toBe(body)
+      const got = await getAt(SIGNAL_AT, URL_FOR_ID)
+      expect(got.status).toBe(200)
+      expect(await got.text()).toBe(body)
+    })
+
+    it('v1 겉봉투도 지금처럼 받는다', async () => {
+      const res = await putAt(SIGNAL_AT, keepBody())
+
+      expect(res.status).toBe(204)
+      expect(store.values.get(`keep:${ID}`)).toBe(keepBody())
+    })
+
+    it.each([
+      ['0', 0],
+      ['3', 3],
+      ['글자 "2"', '2'],
+      ['글자 "1"', '1'],
+      ['null', null],
+      ['소수 1.5', 1.5],
+      ['없음', undefined],
+    ])('그 밖의 v(%s)는 400 이고 저장하지 않는다', async (_case, v) => {
+      const res = await putAt(SIGNAL_AT, keepBody({ v }))
+
+      expect(res.status).toBe(400)
+      expect(store.values.size).toBe(0)
+    })
+
+    it('v2 도 칸 모양이 틀리면 400 이다 (칸 검사는 v1 과 같다)', async () => {
+      for (const body of [v2Body({ savedAt: '어제' }), v2Body({ iv: '' }), v2Body({ data: 'abc' })]) {
+        expect((await putAt(SIGNAL_AT, body)).status).toBe(400)
+      }
+      expect(store.values.size).toBe(0)
+    })
+
+    it('v2 도 1MB 를 넘으면 413 이다 (상한은 그대로)', async () => {
+      const res = await putAt(SIGNAL_AT, v2Body({ data: 'A'.repeat(MAX_BODY_BYTES) }))
+
+      expect(res.status).toBe(413)
+      expect(store.values.size).toBe(0)
+    })
+
+    it('날짜별·달별 사본은 받은 모양(v1·v2)을 그대로 옮기고, 고른 사본 받기·목록도 그대로다', async () => {
+      // 한국 시간 11월 30일 v1(옛 앱) → 12월 1일 v2(새 앱) → 12월 2일 v1(옛 앱으로 다시)
+      const v1 = keepBody({ data: 'djE=' })
+      const v2 = v2Body()
+      await putAt('2026-11-30T03:00:00.000Z', v1)
+      await putAt('2026-12-01T03:00:00.000Z', v2)
+      await putAt('2026-12-02T03:00:00.000Z', keepBody({ data: 'YWdhaW4=' }))
+
+      expect(store.values.get(`snap:${ID}:2026-11-30`)).toBe(v1)
+      expect(store.values.get(`month:${ID}:2026-11`)).toBe(v1)
+      expect(store.values.get(`snap:${ID}:2026-12-01`)).toBe(v2)
+      expect(await (await getAt('2026-12-02T04:00:00.000Z', `${URL_FOR_ID}?day=2026-12-01`)).text()).toBe(v2)
+      expect(await (await getAt('2026-12-02T04:00:00.000Z', `${URL_FOR_ID}?month=2026-11`)).text()).toBe(v1)
+      expect(await (await getAt('2026-12-02T04:00:00.000Z', HISTORY_URL)).json()).toEqual({
+        latest: { savedAt: '2026-12-02T03:00:00.000Z' },
+        days: [
+          { date: '2026-12-01', savedAt: '2026-12-01T03:00:00.000Z' },
+          { date: '2026-11-30', savedAt: '2026-11-30T03:00:00.000Z' },
+        ],
+        months: [{ month: '2026-11', savedAt: '2026-11-30T03:00:00.000Z' }],
+      })
+    })
+
+    it('내보내기는 기기마다 받은 모양(v1·v2)의 겉봉투를 그대로 준다', async () => {
+      await putAt(SIGNAL_AT, v2Body())
+      await putAt(SIGNAL_AT, keepBody(), { url: urlOf(OTHER_ID) })
+
+      const res = await sendAt(
+        '2026-12-07T23:00:00.000Z',
+        request('GET', { url: EXPORT_URL, origin: null, authorization: `Bearer ${EXPORT_TOKEN}` }),
+      )
+
+      expect(await res.json()).toEqual({
+        exportedAt: '2026-12-07T23:00:00.000Z',
+        items: [
+          { id: OTHER_ID, savedAt: SIGNAL_AT, envelope: JSON.parse(keepBody()) },
+          { id: ID, savedAt: SIGNAL_AT, envelope: JSON.parse(v2Body()) },
+        ],
+      })
+    })
+  })
+
+  describe('AC-8 최신본 크기(bytes)와 요약의 keptBytes', () => {
+    it('최신본 metadata 는 { savedAt, bytes } 이고 bytes 는 받은 본문 바이트 수다', async () => {
+      const body = v2Body()
+
+      await putAt(SIGNAL_AT, body)
+
+      expect(store.metadata.get(`keep:${ID}`)).toEqual({ savedAt: SIGNAL_AT, bytes: byteLength(body) })
+    })
+
+    it('날짜별·달별 사본 metadata 는 지금처럼 { savedAt } 만 둔다', async () => {
+      // 한국 시간 11월 30일 → 12월 1일: 날·달 사본이 생긴다
+      await putAt('2026-11-30T03:00:00.000Z', keepBody())
+
+      await putAt('2026-12-01T03:00:00.000Z', v2Body())
+
+      expect(store.metadata.get(`snap:${ID}:2026-11-30`)).toEqual({ savedAt: '2026-11-30T03:00:00.000Z' })
+      expect(store.metadata.get(`month:${ID}:2026-11`)).toEqual({ savedAt: '2026-11-30T03:00:00.000Z' })
+    })
+
+    it('요약은 기기마다 그 기기 최신본의 bytes 를 keptBytes 로 싣는다', async () => {
+      const big = v2Body({ data: 'A'.repeat(4000) })
+      const small = keepBody()
+      await putAt(SIGNAL_AT, big)
+      await putAt(SIGNAL_AT, small, { url: urlOf(OTHER_ID) })
+      await putStatusOf(ID)
+      await putStatusOf(OTHER_ID)
+
+      const res = await report()
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toHaveProperty('devices', [
+        deviceRow('01234567', byteLength(small)),
+        deviceRow('aaaaaaaa', byteLength(big)),
+      ])
+    })
+
+    it('bytes 가 없는 예전 최신본(metadata 없음·{ savedAt } 만)과 최신본이 없는 기기는 keptBytes 칸을 뺀다', async () => {
+      // OTHER_ID: 이 기능 전(SPEC-011 전) 최신본, ID: SPEC-011 때 저장된 최신본, THIRD_ID: 상태 신호만 있음
+      store.values.set(`keep:${OTHER_ID}`, keepBody())
+      store.values.set(`keep:${ID}`, keepBody())
+      store.metadata.set(`keep:${ID}`, { savedAt: '2026-12-06T03:00:00.000Z' })
+      for (const id of [OTHER_ID, ID, THIRD_ID]) await putStatusOf(id)
+
+      const res = await report()
+
+      expect(await res.json()).toHaveProperty('devices', [deviceRow('01234567'), deviceRow('aaaaaaaa'), deviceRow('cccccccc')])
+    })
+
+    it('metadata bytes 모양이 틀리면(음수·소수·글자) 칸을 빼고, 0 바이트는 그대로 싣는다', async () => {
+      const sizes: [string, unknown][] = [
+        [OTHER_ID, -1],
+        [ID, 1.5],
+        [THIRD_ID, '1000'],
+        ['d'.repeat(64), 0],
+      ]
+      for (const [id, bytes] of sizes) {
+        store.values.set(`keep:${id}`, keepBody())
+        store.metadata.set(`keep:${id}`, { savedAt: '2026-12-06T03:00:00.000Z', bytes })
+        await putStatusOf(id)
+      }
+
+      const res = await report()
+
+      expect(await res.json()).toHaveProperty('devices', [
+        deviceRow('01234567'),
+        deviceRow('aaaaaaaa'),
+        deviceRow('cccccccc'),
+        deviceRow('dddddddd', 0),
+      ])
+    })
+
+    it('미리보기 자리 최신본(preview:keep:)의 크기는 본 기기에 싣지 않는다', async () => {
+      // 본 자리: 상태 신호만, 최신본 없음. 미리보기 자리: 같은 이름의 최신본(bytes 있음)
+      await putStatusOf(ID)
+      await putAt(SIGNAL_AT, v2Body(), { origin: PREVIEW_ORIGIN })
+      expect(store.metadata.get(`preview:keep:${ID}`)).toEqual({ savedAt: SIGNAL_AT, bytes: byteLength(v2Body()) })
+
+      const res = await report()
+
+      expect(await res.json()).toHaveProperty('devices', [deviceRow('aaaaaaaa')])
+    })
+
+    it('요약은 최신본 값을 읽지 않고 KV list 의 metadata 만 쓴다', async () => {
+      await putAt(SIGNAL_AT, v2Body())
+      await putStatusOf(ID)
+      const get = vi.spyOn(store, 'get')
+      const getWithMetadata = vi.spyOn(store, 'getWithMetadata')
+
+      const res = await report()
+
+      expect(await res.json()).toHaveProperty('devices', [deviceRow('aaaaaaaa', byteLength(v2Body()))])
+      const readKeys = [...get.mock.calls, ...getWithMetadata.mock.calls].map(([key]) => key)
+      expect(readKeys.filter((key) => key.includes('keep:'))).toEqual([])
+    })
+
+    it('최신본 목록이 한 장을 넘어 잘려도 요약은 200 이고, 목록에 든 기기만 keptBytes 를 싣는다', async () => {
+      // 최신본 셋(이름순 0123…·aaaa…·cccc…), 상태 신호는 둘(aaaa…·cccc…). 한 장 2개면 최신본 목록은 cccc… 앞에서 잘린다
+      for (const id of [OTHER_ID, ID, THIRD_ID]) await putAt(SIGNAL_AT, keepBody(), { url: urlOf(id) })
+      for (const id of [ID, THIRD_ID]) await putStatusOf(id)
+      store.listPageSize = 2
+
+      const res = await report()
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toHaveProperty('devices', [deviceRow('aaaaaaaa', byteLength(keepBody())), deviceRow('cccccccc')])
     })
   })
 })
