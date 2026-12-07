@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { keepIdOf as appKeepIdOf, sealKeep } from '../src/features/keep/keepCrypto'
+import { keepIdOf as appKeepIdOf, sealKeep, type BrowserCompression } from '../src/features/keep/keepCrypto'
 import { CURRENT_SCHEMA_VERSION as APP_SCHEMA_VERSION, type Entry, type Ledger, type StoredData } from '../src/domain/types'
 import { createBackup, createKeepText } from '../src/storage/backup'
 import { book, duesBook, ledger, storedWith } from '../src/test/ledgerFixtures'
@@ -17,6 +18,7 @@ import {
   NOT_BACKUP,
   NOT_FOUND,
   SERVER_DOWN,
+  WRONG_CODE,
   type FetchFn,
   type KeepEnvelope,
 } from './keepRescue.ts'
@@ -1426,5 +1428,102 @@ describe('SPEC-013 보관본 들여다보기', () => {
         utimesSync(fetchHead, now, now)
       }
     })
+
+    it('SPEC-014 AC-5 페이지가 받는 keepRescue 모듈(타입만 지운 것)이 브라우저 밖 런타임에서도 v1·v2 사본을 모두 푼다', async () => {
+      const module = await request('127.0.0.1', '/keepRescue.ts')
+      const dir = mkdtempSync(join(tmpdir(), 'keep-view-page-'))
+      tempDirs.push(dir)
+      const modulePath = join(dir, 'keepRescue.mjs')
+      writeFileSync(modulePath, module.body)
+      const plain = createKeepText(clubData(CODE_A, '꽃동아리'), new Date(LATEST_AT))
+      const envelopes = [await sealKeep(CODE_A, plain, LATEST_AT, {}), await sealKeep(CODE_A, plain, LATEST_AT, { CompressionStream })]
+      expect(envelopes.map(({ v }) => v)).toEqual([1, 2])
+
+      // 페이지처럼 그 모듈의 openKeep 으로 푼다 (vitest·jsdom 밖의 Node 24 전역 DecompressionStream)
+      const script = [
+        `import { openKeep } from ${JSON.stringify(pathToFileURL(modulePath).href)}`,
+        `const opened = await Promise.all(${JSON.stringify(envelopes)}.map((envelope) => openKeep(${JSON.stringify(CODE_A)}, envelope)))`,
+        'process.stdout.write(JSON.stringify(opened))',
+      ].join('\n')
+      const out = execFileSync(process.execPath, ['--input-type=module'], { input: script, encoding: 'utf8' })
+
+      expect(JSON.parse(out)).toEqual([plain, plain])
+    })
+  })
+})
+
+describe('SPEC-014 보관본 들여다보기 겉봉투 v1·v2', () => {
+  // 한 기기의 사본이 v1·v2 로 섞인 모습: 서버 최신본·백업 레포 2주는 새 앱(v2), 날짜별·백업 레포 1주는 압축 전 앱(v1)
+  let mixed: { id: string; sources: ViewSources; plains: Record<'latest' | 'day' | 'week1' | 'week2', string> }
+
+  async function sealedAs(browser: BrowserCompression, data: StoredData, savedAt: string) {
+    const plain = createKeepText(data, new Date(savedAt))
+    return { plain, envelope: await sealKeep(CODE_A, plain, savedAt, browser) }
+  }
+
+  beforeAll(async () => {
+    const id = world.idA
+    const gzip: BrowserCompression = { CompressionStream }
+    const latest = await sealedAs(gzip, richData(), LATEST_AT)
+    const day = await sealedAs({}, laterData(), DAY_AT)
+    const week1 = await sealedAs({}, clubData(CODE_A, '꽃동아리'), '2026-11-15T10:00:00.000Z')
+    const week2 = await sealedAs(gzip, richData(), '2026-11-22T10:00:00.000Z')
+    const repo = makeBackupRepo([
+      { at: WEEK_1, files: { [`keep/${id}.json`]: fileText(week1.envelope), 'index.json': JSON.stringify([{ id }]) } },
+      { at: WEEK_2, files: { [`keep/${id}.json`]: fileText(week2.envelope) } },
+    ])
+    const routes = {
+      [`/v1/keep/${id}/history`]: { latest: { savedAt: LATEST_AT }, days: [{ date: '2026-11-24', savedAt: DAY_AT }], months: [] },
+      [`/v1/keep/${id}`]: latest.envelope,
+      [`/v1/keep/${id}?day=2026-11-24`]: day.envelope,
+    }
+    const sources = sourcesWith({ backupDir: repo.dir, git: gitRunner(repo.dir).git, fetchFn: fakeKeep(routes).fetchFn })
+    mixed = { id, sources, plains: { latest: latest.plain, day: day.plain, week1: week1.plain, week2: week2.plain } }
+  })
+
+  // 사본 목록 → 사본마다 겉봉투 받기 → 페이지처럼 풀기
+  async function openedCopies() {
+    const listed = await getJsonFrom<DevicesAnswer>('/api/devices', mixed.sources)
+    const device = deviceOf(listed, mixed.id)
+    return Promise.all(
+      device.copies.map(async (copy) => {
+        const answer = await getJsonFrom<CopyAnswer>(copyPath(mixed.id, copy), mixed.sources)
+        if (!answer.ok) throw new Error(answer.message)
+        return { kind: copy.kind, envelope: answer.envelope, opened: await openCopy(CODE_A, answer.envelope) }
+      }),
+    )
+  }
+
+  it('AC-5 서버 사본·백업 레포 주간 사본의 겉봉투를 v 그대로 받아 겉 정보에 보인다', async () => {
+    const copies = await openedCopies()
+
+    expect(copies.map(({ kind, envelope }) => `${kind} v${envelope.v}`)).toEqual(['latest v2', 'day v1', 'week v2', 'week v1'])
+    expect(JSON.parse(envelopePreview(copies[0].envelope))).toMatchObject({ v: 2, savedAt: LATEST_AT })
+  })
+
+  it('AC-5 v1·v2 사본을 같은 코드로 모두 풀어 저장 형식·장부·기록 건수를 보인다', async () => {
+    const copies = await openedCopies()
+
+    expect(copies.map(({ opened }) => (opened.ok ? opened.entryCount : opened.message))).toEqual([6, 6, 6, 2])
+    const { latest, day, week2, week1 } = mixed.plains
+    expect(copies.map(({ opened }) => opened.ok && opened.data)).toEqual([latest, day, week2, week1].map((plain) => JSON.parse(plain)))
+  })
+
+  it('AC-5 v1 사본과 v2 사본을 비교한다 (구조·표도 같은 풀린 데이터로 그린다)', async () => {
+    const [latest, day] = await openedCopies()
+    if (!latest.opened.ok || !day.opened.ok) throw new Error('지어낸 보관본을 풀지 못했다')
+
+    // 최신본(v2)은 richData, 날짜별(v1)은 laterData 로 지어 두었다 (#206 비교 시험과 같은 차이)
+    expect(compareCopies(latest.opened.data, day.opened.data)).toMatchObject({ removed: 1, changed: 2, added: 1 })
+    expect(buildTables(latest.opened.data).map(({ key }) => key)).toEqual(buildTables(day.opened.data).map(({ key }) => key))
+  })
+
+  it('망가진 v2 (풀었더니 gzip 이 아님)는 풀 수 없는 사본과 같은 문구다', async () => {
+    const { envelope } = await sealedAs({}, richData(), LATEST_AT)
+
+    const opened = await openCopy(CODE_A, { ...envelope, v: 2 })
+
+    expect(opened).toEqual({ ok: false, message: WRONG_CODE })
+    expect(openedInfo(opened)).toEqual([{ label: '풀기', value: WRONG_CODE }])
   })
 })

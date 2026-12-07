@@ -5,7 +5,7 @@ status: done
 milestone: v2.9
 issue: "#204"
 prototype: https://claude.ai/artifact/WG8KFKKMwK57vfZQYhVVmC
-updated: 2026-12-01
+updated: 2026-12-07
 ---
 
 # SPEC-013 보관본 들여다보기
@@ -136,6 +136,7 @@ updated: 2026-12-01
   - `keepWatch.ts`·`keepRescue.ts` 와 같은 제약을 지킨다: 타입 지우기로 없어지는 문법만 쓰고, 다른 패키지나 `src` 를 불러오지 않는다.
 - **풀기**
   - `keepRescue.ts` 의 `normalizeRecoveryCode`·`keepIdOf`·`openKeep` 을 그대로 쓴다. 이 함수들은 Web Crypto 라 브라우저에서도 같다.
+  - (SPEC-014 #219) 겉봉투 v1·v2 를 모두 푼다: `openKeep` 은 `v: 2` 면 복호화한 바이트를 `DecompressionStream('gzip')`(브라우저·Node 24 전역)으로 한 번 더 푼다. 망가진 v2 는 다른 풀기 실패와 같은 문구. 겉봉투 칸에 `v` 가 그대로 보인다.
   - 브라우저는 `127.0.0.1` 을 안전한 출처로 보므로 `crypto.subtle` 을 쓸 수 있다.
 - **페이지에 TS 보내기**: 로컬 서버가 `node:module` 의 `stripTypeScriptTypes` 로 `keepView.ts`·`keepRescue.ts` 의 타입을 지워 `text/javascript` 로 보낸다(`GET /keepView.ts`·`/keepRescue.ts`). 빌드는 없다.
   - #205 기술 확인: Node 24.14 에서 지운 두 파일이 브라우저(크롬)에서 ES 모듈로 불리고, 페이지가 `normalizeRecoveryCode`·`keepIdOf`·`openKeep` 으로 앱이 만든 보관본을 푼다.
@@ -179,3 +180,4 @@ updated: 2026-12-01
 | 2026-11-26 | #206 구조·표·비교: 기본 흐름 6~8 에 정해 둔 것을 더함 — JSON 크기 재는 법, 옛 형식의 칸 채움 줄, 해 칸 없는 표는 해로 거르지 않음, 찾기·정렬 규칙, 장부·해 줄 원본은 목록을 줄임, 비교 줄 순서와 처음 앞·뒤, 풀면 구조 탭으로. 기술 메모 "비교 기준"(id 없는 줄, 적은 때·사진 묶음은 보지 않음, 한쪽에만 있는 해)과 "구조·표·비교 함수"를 더함 |
 | 2026-11-26 | #206 리뷰: 푸는 사이에 [잠그기] 하면 풀린 것을 버리고, 잠그면 고른 줄·그린 표·비교까지 잊는다("풀린 사본의 메모리"). 다른 사본으로 바꾸면 그 사본에 없는 장부·해 거르기는 "모든 …"으로. 다른 장부·해로 옮겨 간 줄은 바뀐 줄(장부·해도 바뀐 칸). 처음 앞 사본을 정할 수 없으면 견주지 않고 안내 한 줄. 해는 키 글자로 거르고 숫자가 아닌 키는 뒤로 |
 | 2026-12-01 | v2.9.0 릴리스 (#215) |
+| 2026-12-07 | SPEC-014 #219: 풀기가 겉봉투 v1·v2(gzip)를 모두 읽는다고 기술 메모 "풀기"에 적음 |

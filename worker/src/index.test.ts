@@ -1588,5 +1588,28 @@ describe('SPEC-014 보관본 v2 받기와 크기 (Worker)', () => {
       expect(res.status).toBe(200)
       expect(await res.json()).toHaveProperty('devices', [deviceRow('aaaaaaaa', byteLength(keepBody())), deviceRow('cccccccc')])
     })
+
+    it('최신본 목록(keep:)을 읽다 실패해도 요약은 200 이고 keptBytes 칸만 빼며, 그 오류는 Worker 로그에 남긴다 (#221·#222 리뷰)', async () => {
+      await putAt(SIGNAL_AT, v2Body())
+      await putStatusOf(ID)
+      // 상태 신호 목록(status:)은 그대로 읽히고, 최신본 목록만 KV 오류로 던진다
+      const failure = new Error('KV list 실패')
+      const list = store.list.bind(store)
+      vi.spyOn(store, 'list').mockImplementation(async (options) => {
+        if (options.prefix === 'keep:') throw failure
+        return list(options)
+      })
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const res = await report()
+
+        expect(res.status).toBe(200)
+        expect(await res.json()).toHaveProperty('devices', [deviceRow('aaaaaaaa')])
+        // KV 장애와 "아직 다시 보관하지 않은 기기"(칸 없음)를 로그로 가른다
+        expect(logged).toHaveBeenCalledWith(expect.stringContaining('keep:'), failure)
+      } finally {
+        logged.mockRestore()
+      }
+    })
   })
 })

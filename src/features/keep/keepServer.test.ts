@@ -56,6 +56,26 @@ describe('SPEC-006 자동 보관 서버 (Worker API v1)', () => {
     await expect(createKeepServer('https://k.dev', respond(200, { v: 2 })).get(ID)).resolves.toEqual({ status: 'failed' })
   })
 
+  it('SPEC-014 AC-4 받기는 겉봉투 v1·v2 를 모두 받고, 그 밖의 v 는 모양이 다른 본문(failed)이다', async () => {
+    const v2: KeepEnvelope = { ...ENVELOPE, v: 2 }
+    await expect(createKeepServer('https://k.dev', respond(200, ENVELOPE)).get(ID)).resolves.toEqual({ status: 'found', envelope: ENVELOPE })
+    await expect(createKeepServer('https://k.dev', respond(200, v2)).get(ID)).resolves.toEqual({ status: 'found', envelope: v2 })
+    for (const v of [0, 3, '2', undefined]) {
+      await expect(createKeepServer('https://k.dev', respond(200, { ...ENVELOPE, v })).get(ID)).resolves.toEqual({ status: 'failed' })
+    }
+  })
+
+  it('SPEC-014 AC-3 올리기는 v2 겉봉투를 그대로 보내고, 1MB 검사도 그 겉봉투 크기로 한다', async () => {
+    const fetchFn = respond(204)
+    const v2: KeepEnvelope = { ...ENVELOPE, v: 2 }
+    await expect(createKeepServer('https://k.dev', fetchFn).put(ID, v2)).resolves.toBe('ok')
+    expect(fetchFn.mock.calls[0]?.[1]?.body).toBe(JSON.stringify(v2))
+
+    const big: KeepEnvelope = { ...v2, data: 'A'.repeat(KEEP_SIZE_LIMIT) }
+    await expect(createKeepServer('https://k.dev', fetchFn).put(ID, big)).resolves.toBe('too-large')
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+
   it('지우기는 DELETE 204 면 성공, 아니면 실패', async () => {
     const fetchFn = respond(204)
     await expect(createKeepServer('https://k.dev', fetchFn).remove(ID)).resolves.toBe(true)

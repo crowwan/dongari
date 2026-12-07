@@ -464,11 +464,17 @@ function bytesOf(metadata: unknown): number | undefined {
 // 본 자리 최신본의 크기: 이름(64자 해시) → 바이트. KV list 의 metadata 로 만들고 값은 읽지 않는다 (SPEC-014 2절).
 // 앞부분 일치라 미리보기(preview:keep:)·사본(snap:·month:)은 잡히지 않는다.
 // list 한 장(1,000개)만 읽고, 잘리면(list_complete false) 그 장에 든 기기만 싣는다 — 크기 칸 때문에 요약 전체를 실패로 만들지 않는다.
-// 최신본이 1,000개를 넘으면 내보내기가 503 이라 보관 지켜보기가 "서버 밖 사본이 N일째 없어요"로 따로 알린다
+// 최신본이 1,000개를 넘으면 내보내기가 503 이라 보관 지켜보기가 "서버 밖 사본이 N일째 없어요"로 따로 알린다.
+// 같은 까닭으로 list 자체가 실패해도(KV 오류) 빈 Map — 요약은 keptBytes 칸 없이 200 이다 (#221 리뷰)
 async function keptBytesOf(store: KeepStore): Promise<Map<string, number>> {
-  const { keys } = await store.list({ prefix: LATEST_PREFIX })
+  // 버리기 전에 Worker 로그에 남긴다: 칸이 없는 까닭이 KV 장애인지 "아직 다시 보관하지 않은 기기"인지 가를 수 있게 (#222 리뷰)
+  const listed = await store.list({ prefix: LATEST_PREFIX }).catch((error: unknown) => {
+    console.error('요약: 최신본 목록(keep:)을 읽지 못해 keptBytes 를 뺐어요', error)
+    return undefined
+  })
   const sizes = new Map<string, number>()
-  for (const { name, metadata } of keys) {
+  if (listed === undefined) return sizes
+  for (const { name, metadata } of listed.keys) {
     const bytes = bytesOf(metadata)
     if (bytes !== undefined) sizes.set(name.slice(LATEST_PREFIX.length), bytes)
   }

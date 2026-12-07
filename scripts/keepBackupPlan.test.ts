@@ -60,12 +60,17 @@ describe('SPEC-011 서버 밖 주간 사본 (백업 레포 워크플로)', () =>
       expect(nextWeek.exportedAt).toBe('2026-11-29T23:00:00.000Z')
     })
 
-    it('쓴 keep/<id>.json 을 꺼내기 --file 이 풀어 앱의 [기록 파일 불러오기]로 읽히는 기록 파일을 만든다', async () => {
+    // SPEC-014: 압축 전 앱이 잠근 v1 과 새 앱이 gzip 으로 줄여 잠근 v2 (앱의 sealKeep 그대로)
+    it.each([
+      ['v1', {}, 1],
+      ['v2', { CompressionStream }, 2],
+    ])('쓴 keep/<id>.json(%s)을 꺼내기 --file 이 풀어 앱의 [기록 파일 불러오기]로 읽히는 기록 파일을 만든다', async (_label, browser, version) => {
       const code = 'HK7M-29QF-MX4P-8R2D'
       const data = { ...storedWith(), books: [book([ledger([[3, 'income', '회비', 10_000]], { year: 2026 })], { id: 'a', name: '꽃동아리' })], settings: { recoveryCode: code } }
       const plain = createBackup(data, new Date('2026-11-21T03:00:00.000Z')).text
       const id = await appKeepIdOf(code)
-      const sealed = await sealKeep(code, plain, '2026-11-21T03:00:00.000Z')
+      const sealed = await sealKeep(code, plain, '2026-11-21T03:00:00.000Z', browser)
+      expect(sealed.v).toBe(version)
 
       const plan = planBackup(exported([{ id, savedAt: '2026-11-21T03:00:01.000Z', envelope: sealed }]), [])
 

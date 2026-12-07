@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { parseDeviceNames } from '../ops/keep-backup/scripts/keepWatch.ts'
-import { keepIdOf as appKeepIdOf, sealKeep } from '../src/features/keep/keepCrypto'
+import { keepIdOf as appKeepIdOf, sealKeep, type BrowserCompression } from '../src/features/keep/keepCrypto'
 import { normalizeRecoveryCode as appNormalize } from '../src/features/keep/recoveryCode'
 import { createBackup, createKeepText, readBackup } from '../src/storage/backup'
 import type { Book, StoredData } from '../src/domain/types'
@@ -28,6 +30,7 @@ import {
   rescueDir,
   rescueFile,
   rescueFileName,
+  rescueFileText,
   rescueKeep,
   SERVER_DOWN,
   whichKeep,
@@ -490,18 +493,19 @@ describe('SPEC-011 꺼내기 스크립트 날짜 고르기', () => {
   })
 })
 
+// 명령줄을 그대로 돌린다. 스크립트 경로는 이 시험 파일 기준이라 vitest 를 어느 폴더에서 돌려도 같다 (#207 리뷰).
+// new URL(상대 경로, import.meta.url) 은 jsdom 의 URL 이 http://localhost 주소로 바꿔 버려서 node:path 로 잇는다.
+// KEEP_URL 은 넘기지 않는다(--which·--file 은 서버를 부르지 않으니 필요 없어야 한다). env 는 더 넘길 셸 변수(RESCUE_DIR 등)
+const RESCUE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'keep-rescue.mjs')
+function runRescue(args: string[], input: string, env: Record<string, string> = {}) {
+  return spawnSync(process.execPath, [RESCUE_SCRIPT, ...args], {
+    input,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, ...env },
+  })
+}
+
 describe('SPEC-012 AC-3 꺼내기 스크립트 --which (기기 이름표의 앞 8자)', () => {
-  // 명령줄을 그대로 돌린다. 스크립트 경로는 이 시험 파일 기준이라 vitest 를 어느 폴더에서 돌려도 같다 (#207 리뷰).
-  // new URL(상대 경로, import.meta.url) 은 jsdom 의 URL 이 http://localhost 주소로 바꿔 버려서 node:path 로 잇는다.
-  // KEEP_URL 은 넘기지 않는다(서버를 부르지 않으니 필요 없어야 한다)
-  const RESCUE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'keep-rescue.mjs')
-  function runRescue(args: string[], input: string) {
-    return spawnSync(process.execPath, [RESCUE_SCRIPT, ...args], {
-      input,
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH },
-    })
-  }
 
   it('--which 는 앞 8자 보기를 고르고, 복구 코드는 다른 일처럼 인자로도 받는다', () => {
     expect(parseRescueArgs(['--which'])).toEqual({ ok: true, command: { action: 'which' } })
@@ -575,5 +579,175 @@ describe('SPEC-012 AC-3 꺼내기 스크립트 --which (기기 이름표의 앞 
     expect(run.stdout).toBe('')
     expect(run.stderr).toContain('--which 은 하나만 써요')
     expect(run.stderr).toContain(RESCUE_USAGE)
+  })
+})
+
+describe('SPEC-014 꺼내기 스크립트 겉봉투 v1·v2', () => {
+  // 앱의 sealKeep 에 넘기는 브라우저 기능: 압축 없음(v1, 예전 앱·압축 기능이 없는 폰) / gzip(v2)
+  const V1: BrowserCompression = {}
+  const V2: BrowserCompression = { CompressionStream }
+
+  // 앱의 자동 보관기가 올리는 보관본 글(들여쓰기 없는 JSON)을 앱의 sealKeep 으로 잠근 것
+  async function sealedAs(browser: BrowserCompression, books: Book[], savedAt: string) {
+    const data: StoredData = { ...storedWith(), books, settings: { recoveryCode: CODE } }
+    const plain = createKeepText(data, new Date(savedAt))
+    return { data, plain, envelope: await sealKeep(CODE, plain, savedAt, browser) }
+  }
+
+  // 서버 사본: 최신본·12월 7일은 새 앱(v2), 12월 5일·11월은 압축 전 앱(v1)이 올린 것
+  const MIXED_HISTORY = {
+    latest: { savedAt: '2026-12-08T00:30:00.000Z' }, // 한국 시간 09:30
+    days: [
+      { date: '2026-12-07', savedAt: '2026-12-07T12:00:00.000Z' }, // 21:00
+      { date: '2026-12-05', savedAt: '2026-12-05T03:00:00.000Z' }, // 12:00
+    ],
+    months: [{ month: '2026-11', savedAt: '2026-11-30T12:00:00.000Z' }], // 21:00
+  }
+
+  async function mixedServer() {
+    const base = `https://keep.example.workers.dev/v1/keep/${await appKeepIdOf(CODE)}`
+    const copies = {
+      latest: await sealedAs(V2, [flowerClub([[12, 'income', '회비', 10_000], [12, 'expense', '꽃', 3_000], [12, 'expense', '간식', 2_000]])], MIXED_HISTORY.latest.savedAt),
+      day7: await sealedAs(V2, [flowerClub([[12, 'income', '회비', 10_000], [12, 'expense', '꽃', 3_000]])], MIXED_HISTORY.days[0].savedAt),
+      day5: await sealedAs(V1, [flowerClub([[12, 'income', '회비', 10_000]])], MIXED_HISTORY.days[1].savedAt),
+      november: await sealedAs(V1, [flowerClub([])], MIXED_HISTORY.months[0].savedAt),
+    }
+    const answers = new Map<string, unknown>([
+      [`${base}/history`, MIXED_HISTORY],
+      [base, copies.latest.envelope],
+      [`${base}?day=2026-12-07`, copies.day7.envelope],
+      [`${base}?day=2026-12-05`, copies.day5.envelope],
+      [`${base}?month=2026-11`, copies.november.envelope],
+    ])
+    const server = fakeServer((url) => {
+      const answer = answers.get(url)
+      return answer === undefined ? Promise.resolve(new Response(null, { status: 404 })) : jsonResponse(answer)
+    })
+    return { ...server, copies }
+  }
+
+  it('보관본 섞임 시험의 전제: 최신본·12월 7일은 v2, 12월 5일·11월은 v1 이다', async () => {
+    const { copies } = await mixedServer()
+    expect([copies.latest, copies.day7, copies.day5, copies.november].map(({ envelope }) => envelope.v)).toEqual([2, 2, 1, 1])
+  })
+
+  it('AC-5 최신본: 앱의 sealKeep 이 만든 v2 를 풀면 보관본 글 그대로이고 앱의 [기록 파일 불러오기]로 읽힌다', async () => {
+    const server = await mixedServer()
+
+    const result = await rescueKeep(CODE, KEEP_URL, server.fetchFn)
+
+    if (!result.ok) throw new Error(result.message)
+    expect(result.plain).toBe(server.copies.latest.plain)
+    expect(result.summary).toEqual({ bookNames: ['꽃동아리'], entryCount: 3 })
+    expect(readBackup(result.plain)).toMatchObject({ ok: true, summary: { bookCount: 1, entryCount: 3 } })
+  })
+
+  it('AC-5 최신본: v1(예전 앱·압축 기능이 없는 폰)도 그대로 푼다', async () => {
+    const { plain, envelope } = await sealedAs(V1, twoBooks(CODE).books, SAVED_AT)
+
+    const result = await rescueKeep(CODE, KEEP_URL, fakeServer(() => jsonResponse(envelope)).fetchFn)
+
+    if (!result.ok) throw new Error(result.message)
+    expect(result.plain).toBe(plain)
+  })
+
+  it('AC-5 --day·--month: v2 날짜별 사본과 v1 날짜별·달별 사본을 각각 꺼낸다', async () => {
+    const server = await mixedServer()
+
+    const day7 = await rescueKeep(CODE, KEEP_URL, server.fetchFn, { kind: 'day', date: '2026-12-07' })
+    const day5 = await rescueKeep(CODE, KEEP_URL, server.fetchFn, { kind: 'day', date: '2026-12-05' })
+    const november = await rescueKeep(CODE, KEEP_URL, server.fetchFn, { kind: 'month', month: '2026-11' })
+
+    expect([day7, day5, november].map((result) => (result.ok ? result.plain : result.message))).toEqual([
+      server.copies.day7.plain,
+      server.copies.day5.plain,
+      server.copies.november.plain,
+    ])
+  })
+
+  it('AC-5 --list: v1·v2 가 섞인 사본을 모두 풀어 장부 이름·기록 건수로 보인다', async () => {
+    const server = await mixedServer()
+
+    const result = await listKeep(CODE, KEEP_URL, server.fetchFn)
+
+    if (!result.ok) throw new Error(result.message)
+    const lines = describeList(result.rows)
+    expect(lines).toContain('최신본: 2026-12-08 09:30 보관 · 꽃동아리 · 기록 3건')
+    expect(lines).toContain('  2026-12-07: 2026-12-07 21:00 보관 · 꽃동아리 · 기록 2건')
+    expect(lines).toContain('  2026-12-05: 2026-12-05 12:00 보관 · 꽃동아리 · 기록 1건')
+    expect(lines).toContain('  2026-11: 2026-11-30 21:00 보관 · 꽃동아리 · 기록 0건')
+    expect(lines.join('\n')).not.toContain('풀지 못했어요')
+  })
+
+  it('AC-5 --file: 백업 레포의 v1·v2 파일을 모두 푼다', async () => {
+    const fileName = `${await appKeepIdOf(CODE)}.json`
+    for (const [version, browser] of [[1, V1], [2, V2]] as const) {
+      const { plain, envelope } = await sealedAs(browser, twoBooks(CODE).books, SAVED_AT)
+      expect(envelope.v).toBe(version)
+
+      const result = await rescueFile(CODE, fileName, `${JSON.stringify(envelope)}\n`)
+
+      if (!result.ok) throw new Error(result.message)
+      expect(result.plain).toBe(plain)
+    }
+  })
+
+  it('망가진 v2 (풀었더니 gzip 이 아님)는 지금처럼 "보관본은 있지만 이 코드로 풀리지 않아요" 로 안내한다', async () => {
+    const { envelope } = await sealedAs(V1, twoBooks(CODE).books, SAVED_AT)
+    const broken = { ...envelope, v: 2 }
+
+    expect(await rescueKeep(CODE, KEEP_URL, fakeServer(() => jsonResponse(broken)).fetchFn)).toEqual({ ok: false, message: WRONG_CODE })
+    expect(await rescueFile(CODE, `${await appKeepIdOf(CODE)}.json`, JSON.stringify(broken))).toEqual({ ok: false, message: WRONG_CODE })
+  })
+
+  it('v 가 1·2 가 아닌 겉봉투는 보관본 모양이 아니다', async () => {
+    const { envelope } = await sealedAs(V2, twoBooks(CODE).books, SAVED_AT)
+    for (const v of [0, 3, '2']) {
+      expect(await rescueKeep(CODE, KEEP_URL, fakeServer(() => jsonResponse({ ...envelope, v })).fetchFn)).toEqual({
+        ok: false,
+        message: BROKEN_ENVELOPE,
+      })
+    }
+  })
+
+  it('#214 리뷰: 기록 파일 글은 앱의 [기록 파일 보내기]처럼 두 칸 들여쓰기라 메모 앱으로도 읽힌다', async () => {
+    const { data, plain } = await sealedAs(V2, twoBooks(CODE).books, SAVED_AT)
+
+    const text = rescueFileText(plain)
+
+    expect(text).toBe(createBackup(data, new Date(SAVED_AT)).text)
+    expect(readBackup(text)).toEqual(readBackup(plain))
+    // #212 전 앱이 올린 들여쓰기 있는 보관본도 같은 모양이 된다
+    expect(rescueFileText(text)).toBe(text)
+  })
+
+  describe('명령줄 --file (Node 24 로 실제로 풀기)', () => {
+    const tempDirs: string[] = []
+    afterAll(() => {
+      for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+    })
+
+    const versions: [string, BrowserCompression][] = [
+      ['v1', V1],
+      ['v2', V2],
+    ]
+    for (const [label, browser] of versions) {
+      it(`AC-5 백업 레포의 ${label} 파일을 풀어 들여쓰기 한 기록 파일을 만들고, 복구 코드는 찍지 않는다`, { timeout: 30_000 }, async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'keep-rescue-'))
+        tempDirs.push(dir)
+        const { data, envelope } = await sealedAs(browser, twoBooks(CODE).books, SAVED_AT)
+        const backupFile = join(dir, `${await appKeepIdOf(CODE)}.json`)
+        writeFileSync(backupFile, `${JSON.stringify(envelope)}\n`)
+
+        const run = runRescue(['--file', backupFile], `${CODE}\n`, { RESCUE_DIR: dir })
+
+        expect(run.stderr).not.toContain('꺼내지 못했어요')
+        expect(run.status).toBe(0)
+        const written = readFileSync(join(dir, '우리장부-기록-2026-10-19-주간사본.txt'), 'utf8')
+        expect(written).toBe(createBackup(data, new Date(SAVED_AT)).text)
+        expect(readBackup(written)).toMatchObject({ ok: true, summary: { bookCount: 2, entryCount: 3 } })
+        expect(`${run.stdout}${run.stderr}`).not.toMatch(/HK7M|29QF|MX4P|8R2D/)
+      })
+    }
   })
 })
