@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fromBase64, keepIdOf, openKeep, sealKeep, toBase64 } from './keepCrypto'
 
 const CODE = 'HK7M-29QF-MX4P-8R2D'
@@ -17,10 +17,13 @@ describe('SPEC-006 복구 코드 암호화', () => {
     expect(await keepIdOf(CODE)).not.toBe(await keepIdOf('HK7M-29QF-MX4P-8R2E'))
   })
 
-  it('AC-3 올리는 본문에는 평문도 복구 코드도 없다', async () => {
-    const envelope = await sealKeep(CODE, PLAIN, SAVED_AT)
+  it.each([
+    ['압축 기능이 없는 브라우저 (v1)', {}, 1],
+    ['압축 기능이 있는 브라우저 (v2, SPEC-014)', { CompressionStream }, 2],
+  ])('AC-3 올리는 본문에는 평문도 복구 코드도 없다: %s', async (_label, browser, version) => {
+    const envelope = await sealKeep(CODE, PLAIN, SAVED_AT, browser)
     const body = JSON.stringify(envelope)
-    expect(envelope).toEqual({ v: 1, savedAt: SAVED_AT, iv: expect.any(String), data: expect.any(String) })
+    expect(envelope).toEqual({ v: version, savedAt: SAVED_AT, iv: expect.any(String), data: expect.any(String) })
     expect(body).not.toContain('한랑드림')
     expect(body).not.toContain('schemaVersion')
     expect(body).not.toContain(CODE)
@@ -62,5 +65,79 @@ describe('SPEC-006 큰 보관본 (몇 년치 기록, 1MB 상한 가까이)', () 
     expect(new TextEncoder().encode(plain).length).toBeGreaterThan(600_000)
     const envelope = await sealKeep(CODE, plain, SAVED_AT)
     expect(await openKeep(CODE, envelope)).toBe(plain)
+  })
+})
+
+describe('SPEC-014 보관본 압축 (겉봉투 v2)', () => {
+  // 같은 줄이 많은 장부 글 (실제 장부처럼 칸 이름·회비 글이 되풀이된다)
+  const LEDGER_TEXT = JSON.stringify({
+    schemaVersion: 4,
+    books: [{ name: '꽃동아리', entries: Array.from({ length: 300 }, (_, index) => ({ id: `e${index}`, month: (index % 12) + 1, type: 'income', name: '회비', amount: 10_000 })) }],
+    settings: { recoveryCode: CODE },
+  })
+  const dataBytes = (data: string) => fromBase64(data).length
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('AC-1 압축 기능이 있으면 글을 gzip 으로 줄인 뒤 잠가 v2 이고, 칸은 v1 과 같다', async () => {
+    const v2 = await sealKeep(CODE, LEDGER_TEXT, SAVED_AT, { CompressionStream })
+    const v1 = await sealKeep(CODE, LEDGER_TEXT, SAVED_AT, {})
+
+    expect(Object.keys(v2).sort()).toEqual(['data', 'iv', 'savedAt', 'v'])
+    expect(v2).toMatchObject({ v: 2, savedAt: SAVED_AT })
+    // AES-GCM 은 글 길이 + 16바이트 → v1 암호문은 글 그대로의 크기, v2 는 그보다 훨씬 작다
+    expect(dataBytes(v1.data)).toBe(new TextEncoder().encode(LEDGER_TEXT).length + 16)
+    expect(dataBytes(v2.data)).toBeLessThan(dataBytes(v1.data) / 5)
+  })
+
+  it('AC-1 v2 를 같은 코드로 풀면 원래 글과 똑같다 (한글·큰 글도)', async () => {
+    const big = JSON.stringify({ entries: 'ㄱ가a'.repeat(100_000) })
+    for (const plain of [PLAIN, LEDGER_TEXT, big]) {
+      const envelope = await sealKeep(CODE, plain, SAVED_AT, { CompressionStream })
+      expect(envelope.v).toBe(2)
+      expect(await openKeep('hk7m 29qf mx4p 8r2d', envelope)).toBe(plain)
+    }
+  })
+
+  it('AC-2 압축 기능이 없는 브라우저는 지금처럼 v1 이고, 풀면 같은 글이다', async () => {
+    const envelope = await sealKeep(CODE, LEDGER_TEXT, SAVED_AT, {})
+
+    expect(envelope.v).toBe(1)
+    expect(await openKeep(CODE, envelope)).toBe(LEDGER_TEXT)
+  })
+
+  it('AC-2 따로 주지 않으면 이 브라우저의 압축 기능을 본다: 있으면 v2, 없으면 v1', async () => {
+    expect((await sealKeep(CODE, PLAIN, SAVED_AT)).v).toBe(2)
+
+    vi.stubGlobal('CompressionStream', undefined)
+    const withoutGzip = await sealKeep(CODE, PLAIN, SAVED_AT)
+
+    expect(withoutGzip.v).toBe(1)
+    expect(await openKeep(CODE, withoutGzip)).toBe(PLAIN)
+  })
+
+  it('v1·v2 가 섞여 있어도 각자 자기 v 를 보고 푼다', async () => {
+    const envelopes = [await sealKeep(CODE, PLAIN, SAVED_AT, {}), await sealKeep(CODE, LEDGER_TEXT, SAVED_AT, { CompressionStream })]
+
+    expect(envelopes.map(({ v }) => v)).toEqual([1, 2])
+    expect(await Promise.all(envelopes.map((envelope) => openKeep(CODE, envelope)))).toEqual([PLAIN, LEDGER_TEXT])
+  })
+
+  it('망가진 v2 (풀었더니 gzip 이 아님)·다른 코드·바뀐 암호문은 풀 수 없는 보관본과 같다 (undefined)', async () => {
+    const plainV1 = await sealKeep(CODE, PLAIN, SAVED_AT, {})
+    const gzipV2 = await sealKeep(CODE, PLAIN, SAVED_AT, { CompressionStream })
+
+    expect(await openKeep(CODE, { ...plainV1, v: 2 })).toBeUndefined()
+    expect(await openKeep('HK7M-29QF-MX4P-8R2E', gzipV2)).toBeUndefined()
+    expect(await openKeep(CODE, { ...gzipV2, data: btoa('broken data') })).toBeUndefined()
+  })
+
+  it('풀 때 압축 풀기 기능이 없으면(예전 브라우저) v2 는 풀 수 없는 보관본과 같다', async () => {
+    const envelope = await sealKeep(CODE, PLAIN, SAVED_AT, { CompressionStream })
+    vi.stubGlobal('DecompressionStream', undefined)
+
+    expect(await openKeep(CODE, envelope)).toBeUndefined()
   })
 })

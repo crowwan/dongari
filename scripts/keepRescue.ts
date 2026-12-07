@@ -4,12 +4,13 @@
 // SPEC-011(#185): 최신본 말고 서버의 날짜별·달별 사본도 목록(--list)으로 보고 골라(--day·--month) 꺼낸다.
 // SPEC-011(#186): 서버 대신 비공개 백업 레포의 주간 사본 파일(keep/<id>.json)도 푼다(--file, 파일 읽기는 .mjs 쪽).
 // SPEC-012(#201): 보관 지켜보기 기기 이름표(devices.json)의 키인 서버 이름 앞 8자를 보여 준다(--which, 서버를 부르지 않음).
+// SPEC-014(#219): 겉봉투 v1(압축 없음)·v2(gzip 으로 줄인 뒤 잠금)를 모두 푼다. 사본마다 자기 v 를 보고 푼다.
 // 서버에는 GET 만 보낸다(쓰기·지우기 없음). 복구 코드는 결과·문구 어디에도 담지 않는다.
 //
 // scripts/keep-rescue.mjs 가 이 파일을 그대로 불러 쓴다(Node 24 가 타입만 지우고 실행, 빌드 없음).
 // 그래서 타입 지우기로 없어지는 문법만 쓰고(erasableSyntaxOnly), 다른 패키지·src 를 불러오지 않는다.
 // 보관본 들여다보기(SPEC-013, scripts/keepView.ts)는 이 파일을 타입만 지워 브라우저 페이지에도 보낸다 —
-// 그래서 Node 전용 API 없이 브라우저에도 있는 것(Web Crypto·TextEncoder·atob·fetch 모양)만 쓴다.
+// 그래서 Node 전용 API 없이 브라우저에도 있는 것(Web Crypto·TextEncoder·atob·DecompressionStream·Response·fetch 모양)만 쓴다.
 // 암호 방식·코드 정규화는 src/features/keep/keepCrypto.ts·recoveryCode.ts 를 옮긴 것이다.
 // 어긋나면 scripts/keepRescue.test.ts(앱의 sealKeep·keepIdOf 로 만든 값을 여기서 푸는 테스트)가 깨진다.
 
@@ -42,8 +43,9 @@ const KEY_INFO = new TextEncoder().encode('keep-key')
 
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000
 
+// 겉봉투 (keepCrypto.ts KeepEnvelope 와 같다). v1: 글을 그대로 잠금 / v2: gzip 으로 줄인 글을 잠금 (SPEC-014)
 export interface KeepEnvelope {
-  v: 1
+  v: 1 | 2
   savedAt: string
   iv: string
   data: string
@@ -178,14 +180,24 @@ export async function whichKeep(code: string): Promise<WhichResult> {
   return { ok: true, prefix: (await keepIdOf(normalized)).slice(0, 8) }
 }
 
-// 보관본을 푼다. 코드가 틀렸거나 본문이 망가졌으면 undefined (keepCrypto.ts openKeep 과 같다)
+// gzip 바이트를 푼다 (keepCrypto.ts streamBytes 와 같은 방식, Node 24·브라우저 전역 DecompressionStream).
+// 쓰기와 읽기를 같이 하고, 망가진 gzip 이면 둘 다 실패해 Promise.all 이 받는다
+async function gunzip(bytes: Uint8Array<ArrayBuffer>) {
+  const stream = new DecompressionStream('gzip')
+  const writer = stream.writable.getWriter()
+  const [, out] = await Promise.all([writer.write(bytes).then(() => writer.close()), new Response(stream.readable).arrayBuffer()])
+  return out
+}
+
+// 보관본을 푼다. v2 면 푼 바이트를 gzip 풀기로 한 번 더 푼다.
+// 코드가 틀렸거나 본문이 망가졌으면(풀었더니 gzip 이 아님 포함) undefined (keepCrypto.ts openKeep 과 같다)
 export async function openKeep(normalized: string, envelope: KeepEnvelope): Promise<string | undefined> {
   try {
     const key = await crypto.subtle.deriveKey(hkdf(KEY_INFO), await codeMaterial(normalized), { name: 'AES-GCM', length: 256 }, false, [
       'decrypt',
     ])
-    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(envelope.iv) }, key, fromBase64(envelope.data))
-    return new TextDecoder().decode(plain)
+    const opened = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(envelope.iv) }, key, fromBase64(envelope.data))
+    return new TextDecoder().decode(envelope.v === 2 ? await gunzip(new Uint8Array(opened)) : opened)
   } catch {
     return undefined
   }
@@ -195,11 +207,19 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+// 겉봉투 v1·v2 (그 밖의 v 는 보관본 모양이 아니다)
 export function toEnvelope(value: unknown): KeepEnvelope | undefined {
-  if (!isRecord(value) || value.v !== 1) return undefined
-  const { savedAt, iv, data } = value
+  if (!isRecord(value)) return undefined
+  const { v, savedAt, iv, data } = value
+  if (v !== 1 && v !== 2) return undefined
   if (typeof savedAt !== 'string' || typeof iv !== 'string' || typeof data !== 'string') return undefined
-  return { v: 1, savedAt, iv, data }
+  return { v, savedAt, iv, data }
+}
+
+// 기록 파일에 쓰는 글: 앱의 [기록 파일 보내기]처럼 두 칸 들여쓰기 (#214 리뷰).
+// 보관본 글은 #212 뒤 한 줄 JSON 이라 메모 앱으로 열면 읽기 어렵다. 풀린 글(summarizeBackup 이 읽은 JSON)에만 쓴다
+export function rescueFileText(plain: string): string {
+  return JSON.stringify(JSON.parse(plain), null, 2)
 }
 
 function entryCountOf(book: Record<string, unknown>): number {

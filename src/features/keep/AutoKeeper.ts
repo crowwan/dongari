@@ -244,7 +244,8 @@ export class AutoKeeper {
     // 코드가 아직 없으면(읽기 전용 등) 밀린 채로 둔다
     if (!data || code === undefined) return
     const savedAt = this.now()
-    // 보관본 = 기록 파일과 같은 데이터(모든 장부 + 복구 코드, 마지막 백업 시각은 보관한 때)를 들여쓰기 없는 JSON 으로 (#212)
+    // 보관본 = 기록 파일과 같은 데이터(모든 장부 + 복구 코드, 마지막 백업 시각은 보관한 때)를 들여쓰기 없는 JSON 으로 (#212).
+    // 이 브라우저에 압축 기능이 있으면 gzip 으로 줄여 v2 로 잠근다 (SPEC-014). 1MB 검사는 keepServer 가 그 겉봉투로 한다
     const envelope = await sealKeep(code, createKeepText(data, savedAt), savedAt.toISOString())
     const result = await this.server.put(await keepIdOf(code), envelope)
     if (!this.state.enabled) return

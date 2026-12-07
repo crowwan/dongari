@@ -7,6 +7,8 @@
 // 서버 대신 비공개 백업 레포(crowwan/dongari-keep-backup)의 주간 사본 파일 keep/<id>.json 은 --file 로 푼다(KEEP_URL 필요 없음).
 // --which 는 그 폰이 보관 지켜보기 기기 이름표(백업 레포 devices.json)에서 어느 기기인지, 서버 이름 앞 8자 한 줄만 찍는다
 // (SPEC-012, 서버를 부르지 않고 파일도 만들지 않음, KEEP_URL 필요 없음).
+// 보관본 겉봉투는 v1(압축 없음)·v2(gzip, SPEC-014) 모두 푼다(Node 24 전역 DecompressionStream).
+// 기록 파일은 앱의 [기록 파일 보내기]처럼 두 칸 들여쓰기로 쓴다 — 보관본 글은 한 줄 JSON 이라 메모 앱으로도 읽히게(#214 리뷰).
 // 의존성 없음. Node 24 가 keepRescue.ts 의 타입만 지우고 바로 불러온다(빌드 없음).
 //
 //   KEEP_URL=$(gh variable get KEEP_URL) node scripts/keep-rescue.mjs        # 최신본. 코드를 물으면 붙여 넣기 (권장)
@@ -31,6 +33,7 @@ import {
   rescueDir,
   rescueFile,
   rescueFileName,
+  rescueFileText,
   rescueKeep,
   whichKeep,
 } from './keepRescue.ts'
@@ -103,7 +106,7 @@ const home = homedir()
 const filePath = join(rescueDir(process.env, home, existsSync(join(home, 'Downloads'))), rescueFileName(result.savedAt, source))
 try {
   // wx: 이미 있으면 실패 — 전에 꺼낸 다른 사람 파일을 덮지 않게
-  writeFileSync(filePath, result.plain, { flag: 'wx' })
+  writeFileSync(filePath, rescueFileText(result.plain), { flag: 'wx' })
 } catch (error) {
   if (error?.code === 'EEXIST') fail(`${filePath} 가 이미 있어요. 옮기거나 지운 뒤 다시 해 주세요`)
   fail(`${filePath} 를 쓰지 못했어요 (${error?.code ?? '알 수 없는 오류'})`)

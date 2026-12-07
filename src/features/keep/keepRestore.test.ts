@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CURRENT_SCHEMA_VERSION, type StoredData } from '../../domain/types'
-import { createBackup } from '../../storage/backup'
+import { createBackup, createKeepText } from '../../storage/backup'
 import { book, duesBook, ledger } from '../../test/ledgerFixtures'
 import { keepIdOf, sealKeep, type KeepEnvelope } from './keepCrypto'
 import { fetchKept } from './keepRestore'
@@ -98,5 +98,32 @@ describe('SPEC-010 복구 코드로 받는 보관본 v4', () => {
     if (result.status !== 'found') throw new Error(result.status)
 
     expect(result.data.books).toEqual(kept.books)
+  })
+})
+
+describe('SPEC-014 복구 코드로 받는 보관본 v1·v2', () => {
+  const text = () => createKeepText(KEPT, new Date(SAVED_AT))
+
+  it.each([
+    ['v1 (예전 앱·압축 기능이 없는 폰이 올린 것)', {}, 1],
+    ['v2 (압축해서 올린 것)', { CompressionStream }, 2],
+  ])('AC-4 %s 을 받으면 모든 장부와 확인 창 내용을 준다', async (_label, browser, version) => {
+    const envelope = await sealKeep(CODE, text(), SAVED_AT, browser)
+    expect(envelope.v).toBe(version)
+
+    const result = await fetchKept(serverWith({ [await keepIdOf(CODE)]: envelope }), CODE)
+
+    if (result.status !== 'found') throw new Error(result.status)
+    expect(result.data.books).toEqual(KEPT.books)
+    expect(result.savedAt).toBe(SAVED_AT)
+    expect(result.summary).toEqual({ bookCount: 2, entryCount: 3 })
+  })
+
+  it('AC-4 망가진 v2 (풀었더니 gzip 이 아님)는 풀 수 없는 보관본처럼 failed 다', async () => {
+    const plainV1 = await sealKeep(CODE, text(), SAVED_AT, {})
+
+    const result = await fetchKept(serverWith({ [await keepIdOf(CODE)]: { ...plainV1, v: 2 } }), CODE)
+
+    expect(result).toEqual({ status: 'failed' })
   })
 })

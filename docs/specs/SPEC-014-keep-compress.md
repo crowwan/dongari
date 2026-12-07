@@ -102,8 +102,13 @@ updated: 2026-12-07
   - `sealKeep` 이 압축 가능 여부를 받는다. 가능하면 `new Blob([글]).stream().pipeThrough(new CompressionStream('gzip'))` 결과 바이트를 잠그고 `v: 2`, 아니면 지금처럼 `v: 1` 이다. 브라우저 기능은 인자로 받아 시험에서 바꿔 끼운다.
   - `openKeep` 은 `v === 2` 이면 복호화한 바이트를 `DecompressionStream('gzip')` 으로 푼다.
   - `keepServer.ts` `isKeepEnvelope` 는 `v` 1·2 를 받는다.
+  - 구현에서 정한 것 (#219)
+    - `sealKeep(code, 글, 보관한 때, 브라우저 = globalThis)`: 넷째 인자는 `{ CompressionStream? }` 모양(`BrowserCompression`)이라 시험에서 `{}`(v1)·`{ CompressionStream }`(v2)를 넘긴다. 자동 보관기는 넘기지 않아 그 브라우저의 기능을 본다.
+    - jsdom 의 `Blob` 에 `stream()` 이 없어 `Blob` 대신 흐름에 직접 쓰고 `new Response(readable).arrayBuffer()` 로 모은다(브라우저·Node 24 모두 같은 코드).
+    - `openKeep` 은 망가진 gzip·`DecompressionStream` 이 없는 브라우저의 v2 를 다른 풀기 실패와 같이 `undefined` 로 돌려준다.
 - **기기 지원**: `CompressionStream` 은 크롬 80, 삼성 인터넷 13, 사파리 16.4 부터 있다. 없으면 v1 로 보낸다.
 - **꺼내기·들여다보기**: `scripts/keepRescue.ts` `openKeep`·겉봉투 검사가 v1·v2 를 받는다. Node 24 와 브라우저 모두 `DecompressionStream` 이 전역에 있다. 타입 지우기 제약은 그대로다.
+  - (#219, #214 리뷰 제안) `keep-rescue` 가 만드는 기록 파일은 풀린 글을 두 칸 들여쓰기로 다시 써서(`rescueFileText` = `JSON.stringify(JSON.parse(글), null, 2)`) 앱의 [기록 파일 보내기] 파일과 같은 모양이다. 메모 앱으로도 읽힌다. 압축하지는 않는다(범위 밖 그대로).
 - **Worker** (`worker/src/keep.ts`)
   - `isKeepBody` 는 `v` 1·2 를 받는다. 413 상한은 그대로다.
   - 최신본 metadata 는 `{ savedAt, bytes }` 이고, 사본 복사·history·export 는 지금처럼 동작한다.
@@ -134,3 +139,4 @@ updated: 2026-12-07
 | 2026-12-07 | 초안 (이모 폰 보관본이 한도의 96% → 사용자: "압축은 필요할 것 같긴한데", 서버 압축이 안 되는 이유 정리, "초안부터 작성하고") |
 | 2026-12-07 | 승인 (사용자: "그렇게 하자 90% 기준은 그냥 유지하고") |
 | 2026-12-07 | 이슈 분해: #217 (하위 #218 서버·지켜보기·백업 레포, #219 앱·꺼내기·들여다보기). backlog #213 은 닫고 이 스펙으로 |
+| 2026-12-07 | 1절 앱·꺼내기·들여다보기 구현(#219): `sealKeep` 넷째 인자(브라우저 압축 기능), 흐름을 `Response` 로 모으기, 망가진 v2·압축 풀기 기능 없음은 풀기 실패와 같은 길. 시험의 지어낸 큰 장부 두 개(내역 1,100줄씩)는 v2 겉봉투 약 56KB(한도의 약 5%, v1 이면 약 93%). #214 리뷰 제안으로 `keep-rescue` 기록 파일을 두 칸 들여쓰기 |

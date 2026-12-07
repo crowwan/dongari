@@ -65,7 +65,8 @@ describe('SPEC-011 서버 밖 주간 사본 (백업 레포 워크플로)', () =>
       const data = { ...storedWith(), books: [book([ledger([[3, 'income', '회비', 10_000]], { year: 2026 })], { id: 'a', name: '꽃동아리' })], settings: { recoveryCode: code } }
       const plain = createBackup(data, new Date('2026-11-21T03:00:00.000Z')).text
       const id = await appKeepIdOf(code)
-      const sealed = await sealKeep(code, plain, '2026-11-21T03:00:00.000Z')
+      // 압축 없이 잠근 v1 (SPEC-014 앞의 앱). v2 를 받아 쓰는 것은 #218(SPEC-014 AC-7) 시험
+      const sealed = await sealKeep(code, plain, '2026-11-21T03:00:00.000Z', {})
 
       const plan = planBackup(exported([{ id, savedAt: '2026-11-21T03:00:01.000Z', envelope: sealed }]), [])
 

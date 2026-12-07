@@ -6,7 +6,8 @@ import { isRecord } from '../../storage/schema'
 import type { AppError } from '../errors/appErrors'
 import type { KeepEnvelope } from './keepCrypto'
 
-// 보관본 크기 상한 1MB (서버도 넘으면 413). 엑셀 14년 치(내역 1,100줄) 장부가 겉봉투 약 500KB (#212, 들여쓰기 없는 JSON)
+// 보관본 크기 상한 1MB (서버도 넘으면 413). 잠근 뒤의 겉봉투(v2 면 압축한 것) JSON 크기로 잰다.
+// 지어낸 엑셀 14년 치(내역 1,100줄) 장부가 겉봉투 v1 약 486KB(#212, 들여쓰기 없는 JSON) → v2 약 28KB (SPEC-014 gzip)
 export const KEEP_SIZE_LIMIT = 1024 * 1024
 // 상태 신호 크기 상한 4KB (서버 MAX_STATUS_BYTES, worker/src/keep.ts). JSON 으로 바꾼 뒤의 UTF-8 바이트로 잰다.
 // 넘으면 서버가 413 으로 보관 상태까지 통째로 버린다
@@ -44,10 +45,11 @@ export interface KeepServer {
   sendStatus: (id: string, status: KeepStatus) => Promise<void>
 }
 
+// 겉봉투 v1(압축 없음)·v2(gzip, SPEC-014)를 받는다. 그 밖의 v 는 풀 수 없는 보관본(failed)
 function isKeepEnvelope(value: unknown): value is KeepEnvelope {
   return (
     isRecord(value) &&
-    value.v === 1 &&
+    (value.v === 1 || value.v === 2) &&
     typeof value.savedAt === 'string' &&
     typeof value.iv === 'string' &&
     typeof value.data === 'string'

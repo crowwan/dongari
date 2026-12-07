@@ -5,10 +5,10 @@ import { CURRENT_SCHEMA_VERSION, type StoredData } from '../../domain/types'
 import { createBackup } from '../../storage/backup'
 import type { SaveResult } from '../../storage/LedgerRepository'
 import { book, ledger } from '../../test/ledgerFixtures'
-import { keepIdOf, sealKeep } from './keepCrypto'
+import { keepIdOf, sealKeep, type KeepEnvelope } from './keepCrypto'
 import { useScreenHistory } from '../useScreenHistory'
 import { KeepRestoreScreen } from './KeepRestoreScreen'
-import type { KeepGetResult, KeepServer } from './keepServer'
+import { createKeepServer, type KeepGetResult, type KeepServer } from './keepServer'
 
 const CODE = 'HK7M-29QF-MX4P-8R2D'
 // 폰 시각 10월 12일 오후 3:20
@@ -178,5 +178,41 @@ describe('#110 접근성 점검 09 복구 코드 확인 창과 뒤로 버튼', (
     expect(screen.getByRole('textbox')).toHaveValue(CODE)
     expect(restore).not.toHaveBeenCalled()
     expect(onBack).not.toHaveBeenCalled()
+  })
+})
+
+describe('SPEC-014 복구 코드로 불러오기 화면과 겉봉투 v1·v2', () => {
+  // 그 겉봉투를 들고 있는 보관 서버 (fetch 로 JSON 을 주고받는 진짜 받기 길)
+  async function serverHolding(envelope: KeepEnvelope): Promise<KeepServer> {
+    const id = await keepIdOf(CODE)
+    return createKeepServer('https://keep.example.dev', async (input) =>
+      String(input).endsWith(id) ? new Response(JSON.stringify(envelope)) : new Response(null, { status: 404 }),
+    )
+  }
+  const keptText = () => createBackup(KEPT, new Date(SAVED_AT)).text
+
+  it.each([
+    ['v1', {}, 1],
+    ['v2', { CompressionStream }, 2],
+  ])('AC-4 %s 보관본을 받으면 같은 확인 창을 보여 준다', async (_label, browser, version) => {
+    const envelope = await sealKeep(CODE, keptText(), SAVED_AT, browser)
+    expect(envelope.v).toBe(version)
+    renderScreen(await serverHolding(envelope))
+    await typeCode(CODE)
+    await userEvent.click(screen.getByRole('button', { name: '불러오기' }))
+
+    const dialog = await screen.findByRole('alertdialog', { name: '보관본으로 바꿀까요?' })
+    expect(within(dialog).getByText('2개 (한랑드림, 우리집 가계부)')).toBeInTheDocument()
+    expect(within(dialog).getByText('3건')).toBeInTheDocument()
+  })
+
+  it('AC-4 망가진 v2 (풀었더니 gzip 이 아님)는 지금 문구 "보관본을 받아 오지 못했어요" 로 알린다', async () => {
+    const plainV1 = await sealKeep(CODE, keptText(), SAVED_AT, {})
+    renderScreen(await serverHolding({ ...plainV1, v: 2 }))
+    await typeCode(CODE)
+    await userEvent.click(screen.getByRole('button', { name: '불러오기' }))
+
+    expect(await screen.findByText('보관본을 받아 오지 못했어요. 잠시 뒤 다시 눌러 주세요')).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 })

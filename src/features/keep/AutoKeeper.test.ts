@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CURRENT_SCHEMA_VERSION, type StoredData } from '../../domain/types'
-import { createBackup, readBackup } from '../../storage/backup'
+import { createBackup, createKeepText, readBackup } from '../../storage/backup'
 import { BIG_ENTRY_COUNT, bigExcelData, book, duesBook, ledger } from '../../test/ledgerFixtures'
 import type { AppError } from '../errors/appErrors'
 import { AppErrorRecorder } from '../errors/AppErrorRecorder'
@@ -656,11 +656,10 @@ describe('SPEC-006 #212 큰 장부 보관본', () => {
     expect(envelopeBytes(envelope)).toBeLessThan(KEEP_SIZE_LIMIT * 0.7)
   })
 
-  it('올리는 글은 들여쓰기 없는 JSON 이고, 겉봉투 모양은 v: 1 그대로다', async () => {
+  it('올리는 글은 들여쓰기 없는 JSON 이고, 겉봉투 칸은 { v, savedAt, iv, data } 그대로다 (v 는 SPEC-014)', async () => {
     const { envelope } = await keptOnOpen(bigExcelData(CODE))
 
     expect(Object.keys(envelope).sort()).toEqual(['data', 'iv', 'savedAt', 'v'])
-    expect(envelope.v).toBe(1)
     const plain = await openKeep(CODE, envelope)
     expect(plain).not.toContain('\n')
     expect(plain).toBe(JSON.stringify(JSON.parse(plain ?? 'null')))
@@ -739,5 +738,106 @@ describe('SPEC-006 #212 1MB 를 넘어 못 올리던 폰(tooLarge)이 새 앱으
 
     expect(kept).toHaveLength(1)
     expect(store.saved).toEqual({ enabled: true, lastKeptAt: NOW.toISOString() })
+  })
+})
+
+describe('SPEC-014 압축해서 보관하기 (겉봉투 v2)', () => {
+  // 겉봉투 크기: 보관 서버에 보내는 JSON 의 UTF-8 바이트 (keepServer 가 1MB 와 견주는 것과 같은 잣대)
+  const envelopeBytes = (envelope: KeepEnvelope) => new TextEncoder().encode(JSON.stringify(envelope)).byteLength
+
+  // 엑셀 14년 치만 한 장부(내역 1,100줄·회원 33명·엑셀 글)를 count 개. 장부마다 번호·이름만 다르다 (지어낸 데이터)
+  function bigBooks(count: number): StoredData {
+    const one = bigExcelData(CODE)
+    const [big] = one.books
+    return { ...one, books: Array.from({ length: count }, (_, index) => ({ ...big, id: `big-${index}`, name: `큰 장부 ${index + 1}` })) }
+  }
+
+  // 앱을 열어 보관기가 올린 첫 보관본
+  async function keptOnOpen(data: StoredData): Promise<KeepEnvelope> {
+    const fake = fakeServer()
+    await new AutoKeeper({ server: fake.server, store: memoryStore(), now: () => START }).start(data)
+    const envelope = fake.puts[0]?.envelope
+    if (envelope === undefined) throw new Error('올린 것이 없다')
+    return envelope
+  }
+
+  // 보관 서버 대신 fetch (진짜 keepServer 의 1MB 검사를 거친다): 올린 보관본 본문을 적어 두고 204 로 답한다
+  function openPhone() {
+    const kept: string[] = []
+    const fetchFn: typeof fetch = async (input, init) => {
+      if (!String(input).includes('/v1/status/')) kept.push(typeof init?.body === 'string' ? init.body : '')
+      return new Response(null, { status: 204 })
+    }
+    const store = memoryStore()
+    const keeper = new AutoKeeper({ server: createKeepServer('https://keep.example.dev', fetchFn), store, now: () => START })
+    return { kept, store, keeper }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('AC-1 앱을 열면 보관본 글(들여쓰기 없는 JSON)을 압축한 v2 로 올리고, 풀면 그 글과 같다', async () => {
+    const data = stored()
+
+    const envelope = await keptOnOpen(data)
+
+    expect(envelope.v).toBe(2)
+    expect(await openKeep(CODE, envelope)).toBe(createKeepText(data, START))
+  })
+
+  it('AC-2 압축 기능이 없는 브라우저는 v1 로 올리고, [복구 코드로 불러오기]로 같은 장부를 받는다', async () => {
+    vi.stubGlobal('CompressionStream', undefined)
+    const data = stored()
+
+    const envelope = await keptOnOpen(data)
+
+    expect(envelope.v).toBe(1)
+    const result = await fetchKept({ ...fakeServer().server, get: async () => ({ status: 'found', envelope }) }, CODE)
+    expect(result.status === 'found' && result.data.books).toEqual(data.books)
+  })
+
+  it('AC-3 지어낸 큰 장부(내역 1,100줄 장부 두 개)의 v2 겉봉투가 1MB 의 20% 아래다 (v1 이면 90% 를 넘는 크기)', async () => {
+    const data = bigBooks(2)
+
+    const v2 = await keptOnOpen(data)
+    vi.stubGlobal('CompressionStream', undefined)
+    const v1 = await keptOnOpen(data)
+
+    expect(v2.v).toBe(2)
+    expect(envelopeBytes(v2)).toBeLessThan(KEEP_SIZE_LIMIT * 0.2)
+    expect(v1.v).toBe(1)
+    expect(envelopeBytes(v1)).toBeGreaterThan(KEEP_SIZE_LIMIT * 0.9)
+  })
+
+  it('AC-3 1MB 검사는 압축한 v2 겉봉투 크기로 한다: 압축 전 글로는 1MB 를 넘는 장부(1,100줄 셋)도 올라간다', async () => {
+    const data = bigBooks(3)
+
+    const phone = openPhone()
+    await phone.keeper.start(data)
+
+    expect(phone.kept).toHaveLength(1)
+    expect(phone.store.saved).toEqual({ enabled: true, lastKeptAt: START.toISOString() })
+
+    // 같은 장부를 압축 기능이 없는 브라우저에서 올리면 1MB 를 넘어 보내지 않는다
+    vi.stubGlobal('CompressionStream', undefined)
+    const oldPhone = openPhone()
+    await oldPhone.keeper.start(data)
+
+    expect(oldPhone.kept).toEqual([])
+    expect(oldPhone.store.saved.tooLarge).toBe(true)
+  })
+
+  it('AC-4 v2 로 올린 큰 장부를 [복구 코드로 불러오기]로 받으면 기록 파일과 같은 데이터다', async () => {
+    const data = bigBooks(2)
+    const envelope = await keptOnOpen(data)
+    expect(envelope.v).toBe(2)
+
+    const result = await fetchKept({ ...fakeServer().server, get: async () => ({ status: 'found', envelope }) }, CODE)
+
+    const file = readBackup(createBackup(data, START).text)
+    if (result.status !== 'found' || !file.ok) throw new Error('받지 못했다')
+    expect(result.data).toEqual(file.data)
+    expect(result.summary).toEqual({ bookCount: 2, entryCount: BIG_ENTRY_COUNT * 2 })
   })
 })
