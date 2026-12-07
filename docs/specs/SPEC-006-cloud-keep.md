@@ -264,13 +264,14 @@ updated: 2026-12-07
 - 암호화: WebCrypto. 복구 코드 → HKDF(SHA-256)로 (a) 서버 이름용 해시, (b) AES-GCM 키를 따로 만든다. 서버는 이름과 암호문(+ 보관 시각)만 저장.
 - 서버: 같은 레포 `worker/`(Cloudflare Workers + KV, TypeScript). `PUT /v1/keep/:id`(본문 암호문, 1MB 상한), `GET /v1/keep/:id`. CORS 는 앱 주소만(본 주소 `https://crowwan.github.io`, #128 부터 미리보기 `https://uri-jangbu-preview.pages.dev` 도). 배포는 GitHub Actions(`CLOUDFLARE_API_TOKEN` 비밀값, 사용자가 Cloudflare 개인 계정·토큰을 만들어 레포 Secrets 에 넣는다).
 - 서버 API (확정, #97 `worker/src/keep.ts`). 이름(`:id`)은 64자 소문자 16진수(SHA-256), KV 키 `keep:<id>`
-  - `PUT /v1/keep/:id` — 본문 JSON `{ "v": 1, "savedAt": ISO 시각, "iv": base64, "data": base64 }`, `Content-Type: application/json`. 저장(덮어쓰기) 204, 받은 JSON 그대로 저장. 1MB(1,048,576 바이트) 초과 413, 이름·본문·Content-Type 형식이 틀리면 400
+  - `PUT /v1/keep/:id` — 본문 JSON `{ "v": 1 | 2, "savedAt": ISO 시각, "iv": base64, "data": base64 }`, `Content-Type: application/json`. 저장(덮어쓰기) 204, 받은 JSON 그대로 저장. 1MB(1,048,576 바이트) 초과 413, 이름·본문·Content-Type 형식이 틀리면 400(그 밖의 `v` 포함). `v: 2` 는 폰이 글을 gzip 으로 줄인 뒤 잠근 겉봉투로 칸은 v1 과 같고, 서버는 풀지 않고 그대로 둔다(SPEC-014 #218)
   - `GET /v1/keep/:id` — 있으면 200 + 저장한 JSON, 없으면 404
   - `DELETE /v1/keep/:id` — 204 (없어도 204)
   - CORS: `Origin` 이 허용한 출처일 때만 받고 `Access-Control-Allow-Origin` 을 요청 출처 그대로(`Vary: Origin`, 메서드 GET·PUT·DELETE·OPTIONS, 헤더 Content-Type). OPTIONS 미리 요청 204. 다른 출처·출처 없음은 403
   - 출처와 KV 자리 (#128, ADR 008): 허용한 출처는 정확한 주소 둘 — 본 주소 `https://crowwan.github.io` → KV `keep:<id>`, 미리보기(Cloudflare Pages) `https://uri-jangbu-preview.pages.dev` → KV `preview:keep:<id>`. 같은 이름(같은 복구 코드)이라도 미리보기의 올리기·받기·지우기는 `preview:` 자리만 건드려, 미리보기에서 어머니 복구 코드로 불러오거나 기록 파일로 같은 코드를 갖게 돼도 본 사본을 읽거나 덮어쓰지 않는다. 미리보기 배포별 주소(`<hash>.uri-jangbu-preview.pages.dev`)·http·비슷한 주소는 403. 출처→자리 표는 `worker/src/keep.ts` `ORIGIN_KEY_PREFIXES`
   - 그 밖의 경로 404(출처와 상관없이), `/v1/keep/:id` 에 다른 메서드는 405
   - (v2.8 SPEC-011 #185, ADR 010) PUT 은 날·달(한국 시간)이 바뀐 뒤 첫 보관이면 있던 최신본을 `snap:<id>:<YYYY-MM-DD>`(31일)·`month:<id>:<YYYY-MM>`(400일)로 남기고 최신본에 KV metadata `savedAt` 을 둔다(복사 실패면 최신본을 바꾸지 않고 503). DELETE 는 그 사본까지 지운다. 개발자용 `GET /v1/keep/:id/history`·`GET /v1/keep/:id?day=`·`?month=` 가 더해졌다 — SPEC-011 1절. (#186) 최신본 쓰기 실패도 CORS 있는 503, 보관일이 오늘보다 앞일 때만 사본. 서버 밖 주간 사본용 `GET /v1/export`(내보내기 토큰, 본 자리 최신본 전부) — SPEC-011 2절
+  - (SPEC-014 #218) 최신본 metadata 는 `{ savedAt, bytes }` 다(`bytes` = 받은 본문 바이트 수, 사본 metadata 는 `{ savedAt }` 그대로). 보관 지켜보기 요약이 기기마다 `keptBytes` 로 싣는다 — SPEC-014 2절
 - KV 무료 한도: 쓰기 하루 1,000회. 10초 묶음으로 사용자 몇 명이면 한참 남는다.
 - 앱 쪽 보관기는 `LedgerRepository` 저장 뒤 알림을 받아 동작(저장 계층과 분리, 테스트는 가짜 서버).
 - 앱 쪽 구현 (#98, `src/features/keep/`)
@@ -310,4 +311,5 @@ updated: 2026-12-07
 | 2026-11-24 | 서버 API 줄에 최신본 쓰기 실패 503·오늘보다 앞일 때만 사본·`GET /v1/export`(SPEC-011 #186) |
 | 2026-12-01 | 보관본 글을 들여쓰기 없는 JSON 으로(#212 — 엑셀 14년 치 장부가 1MB 를 넘어 보관하지 못함). 담는 것·겉봉투(`v: 1`)·기록 파일은 그대로. 크기 상한 줄을 지금 크기(약 500KB)로 고치고, 넘었던 폰은 다시 올라가면 안내가 사라진다고 적음 |
 | 2026-12-01 | v2.9.0 릴리스 (#215): 보관본 들여쓰기 없는 JSON (#212) |
+| 2026-12-07 | 서버 API: `PUT /v1/keep/:id` 가 겉봉투 `v` 1·2 를 받고(그 밖은 400), 최신본 metadata 에 `bytes` 를 둔다 (SPEC-014 #218). 앱이 v2 를 보내는 것은 #219 |
 | 2026-12-07 | 보관본 gzip 압축 겉봉투 v2(SPEC-014 #219): 올리는 것 줄에 v2, 불러오기 실패 문구에 망가진 v2, 크기 상한 줄을 압축한 겉봉투 크기로, 기술 메모 `keepCrypto.ts`·`keepServer.ts` 에 v1·v2 겉봉투 모양 |

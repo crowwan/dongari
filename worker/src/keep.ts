@@ -6,6 +6,7 @@
 // SPEC-011(ADR 010): 날(한국 시간)·달이 바뀐 뒤 첫 보관 때 있던 최신본을 날짜별·달별 사본으로 남기고, 개발자가 골라 받게 한다.
 // 서버 밖 주간 사본(비공개 백업 레포의 GitHub Actions)에는 내보내기 토큰으로 본 자리 최신본 전부를 준다.
 // SPEC-012(ADR 011): 상태 신호 v2 는 앱 오류 목록(정리한 글, 5줄까지)을 함께 싣고, 요약은 기기마다 그 목록을 준다.
+// SPEC-014: 겉봉투 v2(폰이 압축한 뒤 잠근 것, 칸은 v1 과 같다)도 받고, 최신본 크기를 metadata 에 둬 요약에 기기마다 싣는다.
 
 export const MAX_BODY_BYTES = 1_048_576
 export const MAX_STATUS_BYTES = 4096
@@ -36,7 +37,7 @@ export interface KeepStore {
   put(key: string, value: string, options?: KeepPutOptions): Promise<void>
   delete(key: string): Promise<void>
   // 기기는 가족 몇 대, 사본은 이름당 최대 31 + 13개라 한 번(최대 1,000개)으로 충분하다. 다음 장(cursor)은 읽지 않는다.
-  // list_complete 가 false 면 그 장 뒤에 더 있다 (내보내기는 잘린 목록을 주지 않는다)
+  // list_complete 가 false 면 그 장 뒤에 더 있다 (내보내기는 잘린 목록을 주지 않는다, 요약의 최신본 크기는 그 장만 싣는다)
   list(options: { prefix: string }): Promise<{ keys: { name: string; metadata?: unknown }[]; list_complete: boolean }>
 }
 
@@ -128,12 +129,13 @@ function parseJson(text: string): unknown {
   }
 }
 
-// 보관본 형식: { v: 1, savedAt: ISO 시각, iv: base64, data: base64 }
+// 보관본 형식: { v: 1 | 2, savedAt: ISO 시각, iv: base64, data: base64 }.
+// v2(SPEC-014)는 폰이 글을 gzip 으로 줄인 뒤 잠근 것이다. 서버는 풀지 않으니 칸 검사는 v1 과 같다
 function isKeepBody(text: string): boolean {
   const parsed = parseJson(text)
   if (!isRecord(parsed)) return false
   const { v, savedAt, iv, data } = parsed
-  return v === 1 && typeof savedAt === 'string' && isIsoDate(savedAt) && isBase64(iv) && isBase64(data)
+  return (v === 1 || v === 2) && typeof savedAt === 'string' && isIsoDate(savedAt) && isBase64(iv) && isBase64(data)
 }
 
 // 앱 오류 한 줄 (SPEC-012 2절 "서버에 평문으로 남는 것"): 폰이 같은 오류를 묶어 횟수와 처음·마지막 때(폰 시각)를 올린다
@@ -233,8 +235,14 @@ function parseStatusBody(text: string): StatusSignal | null {
   return toStatusSignal(parsed)
 }
 
+// 받은 JSON 본문: 글자와 받은 바이트 수 (크기 상한·최신본 크기 bytes 는 이 바이트로 잰다)
+interface JsonBody {
+  text: string
+  bytes: number
+}
+
 // JSON 본문을 크기 상한 안에서 읽는다. 못 받을 본문이면 돌려줄 응답을 준다
-async function readJsonBody(request: Request, app: AppRequest, maxBytes: number): Promise<string | Response> {
+async function readJsonBody(request: Request, app: AppRequest, maxBytes: number): Promise<JsonBody | Response> {
   // 크기는 먼저 Content-Length 로 거르고, 실제 받은 바이트로 한 번 더 본다
   const declaredLength = Number(request.headers.get('Content-Length') ?? '0')
   if (declaredLength > maxBytes) return respond(app, 413)
@@ -245,7 +253,7 @@ async function readJsonBody(request: Request, app: AppRequest, maxBytes: number)
   const bytes = await request.arrayBuffer()
   if (bytes.byteLength > maxBytes) return respond(app, 413)
 
-  return new TextDecoder().decode(bytes)
+  return { text: new TextDecoder().decode(bytes), bytes: bytes.byteLength }
 }
 
 // 한국 시간의 날 YYYY-MM-DD (사본은 이 날·달로 나눈다)
@@ -277,6 +285,8 @@ async function copyBeforeOverwrite(store: KeepStore, keys: KeepKeys, today: stri
   // 오늘이거나, metadata 없는 옛 최신본의 폰 시계가 앞서 있어 미래 날이면 복사하지 않는다 (미래 날·달 사본이 생기지 않게, #190 리뷰)
   if (keptDay >= today) return
 
+  // 사본 metadata 는 보관 시각만 둔다. 크기(bytes)는 최신본에만 (SPEC-014): 사본 크기를 list 로 읽는 곳이 없고
+  // (목록 /history 는 보관 시각만, 들여다보기는 사본을 받아 잰다), 옛 최신본에서 옮긴 사본은 크기를 몰라 섞이기만 한다
   const copyMetadata = { savedAt: keptAt }
   const copies = [
     store.put(`${keys.dayPrefix}${keptDay}`, value, { metadata: copyMetadata, expirationTtl: DAY_COPY_TTL_SECONDS }),
@@ -291,16 +301,17 @@ async function copyBeforeOverwrite(store: KeepStore, keys: KeepKeys, today: stri
 }
 
 async function putKeep(request: Request, env: Env, app: AppRequest, keys: KeepKeys, clock: Clock): Promise<Response> {
-  const text = await readJsonBody(request, app, MAX_BODY_BYTES)
-  if (text instanceof Response) return text
-  if (!isKeepBody(text)) return respond(app, 400)
+  const body = await readJsonBody(request, app, MAX_BODY_BYTES)
+  if (body instanceof Response) return body
+  if (!isKeepBody(body.text)) return respond(app, 400)
 
   // 보관 시각은 폰 시계가 아니라 서버 시각 (날 가르기 기준)
   const savedAt = clock().toISOString()
   try {
     // 복사가 실패하면 사본이 빠진 채 최신본만 바뀌지 않게 새 값을 쓰지 않는다
     await copyBeforeOverwrite(env.KEEP, keys, kstDay(savedAt))
-    await env.KEEP.put(keys.latest, text, { metadata: { savedAt } })
+    // 크기(받은 바이트)는 최신본에만 둔다: 요약(보관 지켜보기)이 값을 읽지 않고 list 로 알게 (SPEC-014 2절)
+    await env.KEEP.put(keys.latest, body.text, { metadata: { savedAt, bytes: body.bytes } })
   } catch {
     // 복사든 최신본 쓰기(예: KV 하루 쓰기 한도)든 CORS 헤더가 있는 503 으로 답한다.
     // CORS 없는 500 이면 폰은 연결 실패로 본다. 503 이면 실패로 보고 다시 보낸다 (#190 리뷰)
@@ -370,9 +381,9 @@ async function deleteKeep(env: Env, app: AppRequest, keys: KeepKeys): Promise<Re
 }
 
 async function putStatus(request: Request, env: Env, app: AppRequest, keys: KeepKeys, clock: Clock): Promise<Response> {
-  const text = await readJsonBody(request, app, MAX_STATUS_BYTES)
-  if (text instanceof Response) return text
-  const signal = parseStatusBody(text)
+  const body = await readJsonBody(request, app, MAX_STATUS_BYTES)
+  if (body instanceof Response) return body
+  const signal = parseStatusBody(body.text)
   if (!signal) return respond(app, 400)
 
   // 받은 때는 폰 시계가 아니라 서버 시각
@@ -415,19 +426,23 @@ interface DeviceSummary extends Omit<StatusSignal, 'v' | 'errors'> {
   seenAt: string
   // 앱 오류 목록 (SPEC-012 2절). v1 신호이거나 오류 칸이 없으면 빈 목록
   errors: AppError[]
+  // 그 기기 최신본 크기(바이트, SPEC-014 2절). 최신본이 없거나 크기를 모르는 예전 최신본이면 칸이 없다
+  keptBytes?: number
 }
 
-// 저장한 신호를 요약 한 줄로. 서버가 쓴 값이라 형식이 틀릴 일은 없지만, 틀리면 빼고 준다
-function toDeviceSummary(key: string, stored: string | null): DeviceSummary | null {
+// 저장한 신호를 요약 한 줄로. 서버가 쓴 값이라 형식이 틀릴 일은 없지만, 틀리면 빼고 준다.
+// keptBytes 는 이름(64자 해시) → 최신본 크기
+function toDeviceSummary(key: string, stored: string | null, keptBytes: ReadonlyMap<string, number>): DeviceSummary | null {
   if (stored === null) return null
   const parsed = parseJson(stored)
   if (!isRecord(parsed) || typeof parsed.seenAt !== 'string') return null
   const signal = toStatusSignal(parsed)
   if (!signal) return null
   const { enabled, pendingSince, lastKeptAt, tooLarge, appVersion, errors } = signal
+  const id = key.slice(STATUS_PREFIX.length)
   return {
     // 기기는 이름(64자 해시)의 앞 8자로만 보여 준다
-    id: key.slice(STATUS_PREFIX.length, STATUS_PREFIX.length + 8),
+    id: id.slice(0, 8),
     seenAt: parsed.seenAt,
     enabled,
     pendingSince,
@@ -435,7 +450,29 @@ function toDeviceSummary(key: string, stored: string | null): DeviceSummary | nu
     tooLarge,
     appVersion,
     errors: errors ?? [],
+    keptBytes: keptBytes.get(id),
   }
+}
+
+// 최신본 metadata 의 크기(받은 바이트). 0 이상 정수가 아니면(크기를 두기 전에 저장한 최신본 등) undefined
+function bytesOf(metadata: unknown): number | undefined {
+  if (!isRecord(metadata)) return undefined
+  const { bytes } = metadata
+  return typeof bytes === 'number' && Number.isInteger(bytes) && bytes >= 0 ? bytes : undefined
+}
+
+// 본 자리 최신본의 크기: 이름(64자 해시) → 바이트. KV list 의 metadata 로 만들고 값은 읽지 않는다 (SPEC-014 2절).
+// 앞부분 일치라 미리보기(preview:keep:)·사본(snap:·month:)은 잡히지 않는다.
+// list 한 장(1,000개)만 읽고, 잘리면(list_complete false) 그 장에 든 기기만 싣는다 — 크기 칸 때문에 요약 전체를 실패로 만들지 않는다.
+// 최신본이 1,000개를 넘으면 내보내기가 503 이라 보관 지켜보기가 "서버 밖 사본이 N일째 없어요"로 따로 알린다
+async function keptBytesOf(store: KeepStore): Promise<Map<string, number>> {
+  const { keys } = await store.list({ prefix: LATEST_PREFIX })
+  const sizes = new Map<string, number>()
+  for (const { name, metadata } of keys) {
+    const bytes = bytesOf(metadata)
+    if (bytes !== undefined) sizes.set(name.slice(LATEST_PREFIX.length), bytes)
+  }
+  return sizes
 }
 
 function jsonResponse(body: unknown): Response {
@@ -464,9 +501,9 @@ async function handleReport(request: Request, env: Env, clock: Clock): Promise<R
   if (!isAuthorized(request, env.REPORT_TOKEN)) return new Response(null, { status: 401 })
 
   // 본 자리만 본다: KV list 는 앞부분 일치라 미리보기 신호(preview:status:…)는 잡히지 않는다 (#128)
-  const { keys } = await env.KEEP.list({ prefix: STATUS_PREFIX })
+  const [{ keys }, keptBytes] = await Promise.all([env.KEEP.list({ prefix: STATUS_PREFIX }), keptBytesOf(env.KEEP)])
   const [summaries, lastExport] = await Promise.all([
-    Promise.all(keys.map(async ({ name }) => toDeviceSummary(name, await env.KEEP.get(name)))),
+    Promise.all(keys.map(async ({ name }) => toDeviceSummary(name, await env.KEEP.get(name), keptBytes))),
     lastExportOf(env.KEEP),
   ])
   const devices = summaries.filter((summary) => summary !== null)

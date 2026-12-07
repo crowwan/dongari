@@ -38,9 +38,12 @@ SPEC-006 자동 보관은 실패해도 조용히 기다린다(사용자를 귀�
 | 신호가 하나도 없음 | 경고(성공) | 아직 상태 신호가 없어요 |
 | (SPEC-011 #186) 마지막 서버 밖 사본 내보내기(`export.lastAt`)가 요약의 `now` 기준 8일 넘음 | 실패 | 서버 밖 사본이 9일째 없어요 (마지막 내보내기 2026-11-16 08:00 KST) |
 | (SPEC-011 #186) 내보낸 적이 없음(`export` 가 null, 또는 `export` 칸이 없는 예전 서버) | 경고(성공) | 아직 서버 밖 사본이 없어요 |
+| (SPEC-014 #218) 어떤 기기든 서버 최신본 크기(`keptBytes`)가 한도 1,048,576 바이트의 90% 넘음 | 실패 | `이모 폰 (d3b47e50)` 보관본이 한도의 96%예요 (1,003,887 / 1,048,576 바이트). 곧 보관하지 못해요 |
+| (SPEC-014 #218) 어떤 기기든 `keptBytes` 가 한도의 70% 넘음 | 경고(성공) | `이모 폰 (d3b47e50)` 보관본이 한도의 75%예요 (786,432 / 1,048,576 바이트) |
 
 - 기기는 이름(64자 해시)의 앞 8자로만 보여 준다.
 - 서버 밖 사본 두 줄은 SPEC-011 2절(비공개 백업 레포의 주간 내보내기). 8일은 주 1회 실행에 하루 여유, 경계 값은 문제 아님. 신호가 없어도 따로 판정하고, `export` 칸 모양이 틀리면 "요약 형식이 틀림" 실패. 실행 요약에 "서버 밖 사본 — 마지막 내보내기" 한 줄.
+- 크기 두 줄은 SPEC-014 2절. 바이트로 가르고 경계 값은 문제 아님. `keptBytes` 칸이 없으면(예전 서버·크기를 모르는 예전 최신본) 크기 판정을 하지 않는다. `tooLarge` 와 겹쳐도 둘 다 적는다. 기기별 표 "크기" 칸은 `980KB · 96%`(`tooLarge` 면 "1MB 넘음", 칸이 없으면 `-`).
 - 3일은 앱 안 띠(7일)보다 먼저 알기 위한 값이다.
 - "넘음"은 경계 값을 넣지 않는다(정확히 72시간·30일은 아직 문제 아님). 실패·경고는 기기마다 모두 모은다.
 - 밀린 시간을 요약의 `now` 가 아니라 `seenAt` 으로 재는 이유: 신호는 앱을 열 때만 오므로, 앱을 연 뒤 보관이 성공했어도 다음 앱 열기까지 서버는 모른다. `now` 로 재면 어머니가 사흘 앱을 안 열기만 해도 실패 메일이 온다. 정말 막힌 보관은 다음 앱 열기 때 `seenAt` 기준으로 걸린다.
@@ -80,6 +83,7 @@ SPEC-006 자동 보관은 실패해도 조용히 기다린다(사용자를 귀�
     - (SPEC-012 2절 #202) 상태 신호 v2 `{ "v": 2, …v1 칸, "errors"?: [{ kind, name, message, screen, where?, count, firstAt, lastAt }] }`(앱 오류 0~5줄, 칸 검사는 SPEC-012 기술 메모 "상태 신호 v2")도 받아 그대로 저장한다. v1 은 그대로 받고, v1 에 `errors` 가 오면 400.
   - `GET /v1/report` — `Authorization: Bearer <REPORT_TOKEN>`(Worker 비밀값, `wrangler secret put REPORT_TOKEN`). KV `list({ prefix: 'status:' })` 로 키를 모으고(앞부분 일치라 미리보기 신호 `preview:status:…` 는 잡히지 않는다 — 요약은 본 주소 기기만, #128) 값은 키마다 `get` 으로 읽어 `{ now, devices: [{ id: 앞 8자, seenAt, enabled, pendingSince?, lastKeptAt?, tooLarge, appVersion }] }` 200. `list` 는 한 장(최대 1,000개)만 읽는다(기기는 가족 몇 대). 비교는 시간 일정 비교(길이 같을 때 바이트 XOR). `Origin` 검사 없음(GitHub Actions 에서 부른다), CORS 헤더 없음 — 라우팅에서 출처 검사보다 먼저 처리. 401·405 는 본문 없음. (SPEC-011 #186) 응답에 마지막 서버 밖 사본 내보내기 `export: { lastAt, count } | null` 이 더해졌다(KV `export:last`).
     - (SPEC-012 2절 #202) 기기마다 앱 오류 목록 `errors: [...]` 이 더해졌다(v1 신호나 오류 칸이 없으면 빈 목록). 판정의 요약 형식 검사도 이 칸을 본다(칸이 없는 예전 서버 답은 빈 목록).
+    - (SPEC-014 2절 #218) 기기마다 그 기기 본 자리 최신본 크기 `keptBytes?`(바이트)가 더해졌다. 최신본 metadata `bytes` 를 `list({ prefix: 'keep:' })` 로 모아 싣고 값은 읽지 않는다. 최신본이 없거나 `bytes` 가 없는 예전 최신본이면 칸이 없다. 그 list 가 잘려도 요약은 200 이고 그 장에 든 기기만 싣는다.
   - 신호를 받는 것만으로 서버가 살아 있는지도 확인되므로 `/health` 는 따로 두지 않는다 — `/v1/report` 가 KV 를 읽으므로 그 응답이 곧 건강 확인이다.
 - 앱 (`src/features/keep/`)
   - `keepServer.ts` 에 `sendStatus(id, status)` (실패는 삼킨다).
@@ -90,7 +94,7 @@ SPEC-006 자동 보관은 실패해도 조용히 기다린다(사용자를 귀�
   - 비밀값 `KEEP_REPORT_TOKEN`, 주소는 저장소 변수 `KEEP_URL`(앱 배포와 같은 값). `permissions: contents: read`, checkout 은 `persist-credentials: false`, Node 는 `.nvmrc`(24). 의존성이 없어 `npm ci` 를 하지 않는다.
   - 실행은 `scripts/keep-watch.mjs`(Node, 의존성 없음): `GET {KEEP_URL}/v1/report`(15초 시간 초과) → 판정 → 표준 출력과 `$GITHUB_STEP_SUMMARY` 에 요약(결과 줄, 실패·경고 목록, 기기별 표: 기기·마지막 신호·자동 보관·밀린 때·마지막 보관·크기·앱 버전, 시각은 KST). 실패가 있으면 `::error` 후 exit 1, 경고는 `::warning`. 토큰은 요청 헤더에만 쓰고 출력하지 않는다.
   - 판정은 `scripts/keepWatch.ts` 의 순수 함수 `judgeReport(응답) → { report?, failures, warnings }`(응답은 연결 실패 또는 상태 코드 + JSON 본문, 시각 비교는 요약의 `now`)와 `renderSummary`·`annotations`. vitest 로 시험한다(`scripts/keepWatch.test.ts`, 루트 `npm test`). `.mjs` 가 이 `.ts` 를 바로 불러 Node 24 의 타입 지우기로 실행한다 — 빌드 없음, 그래서 타입 지우기로 없어지는 문법만 쓴다.
-  - 요약 형식 검사: `now`·`seenAt` 은 ISO 시각, `enabled`·`tooLarge` 는 boolean, `appVersion` 은 문자열, `pendingSince`·`lastKeptAt` 은 없거나 ISO 시각(`null` 은 틀림). 기기 하나라도 틀리면 "요약 형식이 틀림" 실패.
+  - 요약 형식 검사: `now`·`seenAt` 은 ISO 시각, `enabled`·`tooLarge` 는 boolean, `appVersion` 은 문자열, `pendingSince`·`lastKeptAt` 은 없거나 ISO 시각(`null` 은 틀림), (SPEC-014 #218) `keptBytes` 는 없거나 0 이상 정수(`null`·음수·소수·글자는 틀림). 기기 하나라도 틀리면 "요약 형식이 틀림" 실패.
 - 비밀값 넣기(사용자 할 일): `openssl rand -hex 32` 로 만든 값을 Worker 비밀값 `REPORT_TOKEN` 과 레포 Secrets `KEEP_REPORT_TOKEN` 에 같게 넣는다. 둘 중 하나라도 없으면 워크플로가 넣는 방법을 알려 주고 실패한다(worker.yml 비밀값 확인과 같은 모양).
 
 ## 열린 질문
@@ -112,3 +116,4 @@ SPEC-006 자동 보관은 실패해도 조용히 기다린다(사용자를 귀�
 | 2026-11-24 | 판정 표에 서버 밖 사본 두 줄(8일 넘음 실패, 없음 경고)·요약 `export` (SPEC-011 2절, #186) |
 | 2026-11-26 | 워크플로를 비공개 백업 레포로 옮기고 기기 이름표를 붙임(SPEC-012 1절, #201). 401 문구는 그 레포 `REPORT_TOKEN`·dongari `KEEP_REPORT_TOKEN` 을 가리킨다 |
 | 2026-11-26 | 기술 메모: 상태 신호 v2(앱 오류 목록)와 요약의 기기별 `errors` (SPEC-012 2절, #202) |
+| 2026-12-07 | 판정 표에 보관본 크기 두 줄(90% 넘음 실패, 70% 넘음 경고)·표 "크기" 칸 `980KB · 96%`, 기술 메모에 요약의 기기별 `keptBytes`·형식 검사 (SPEC-014 2절, #218) |

@@ -680,3 +680,116 @@ describe('SPEC-012 AC-10 앱 오류 판정', () => {
     })
   })
 })
+
+describe('SPEC-014 AC-9 보관본 크기 판정', () => {
+  // 스펙 예시: 이모 폰 보관본 1,003,887 바이트 = 한도 1,048,576 의 96%
+  const AUNT = parseDeviceNames('{ "d3b47e50": "이모 폰" }')
+  const aunt = (overrides: Partial<DeviceReport> = {}) => device({ id: 'd3b47e50', ...overrides })
+  const FULL = '`이모 폰 (d3b47e50)` 보관본이 한도의 96%예요 (1,003,887 / 1,048,576 바이트). 곧 보관하지 못해요'
+
+  describe('실패와 경고', () => {
+    it('keptBytes 가 한도의 90% 를 넘으면 스펙 문구로 실패한다', () => {
+      const verdict = judgeReport(ok([aunt({ keptBytes: 1_003_887 })]), AUNT)
+      expect(verdict.failures).toEqual([FULL])
+      expect(verdict.warnings).toEqual([])
+    })
+
+    it('70% 를 넘으면 경고(성공)만 한다', () => {
+      const verdict = judgeReport(ok([aunt({ keptBytes: 786_432 })]), AUNT)
+      expect(verdict.failures).toEqual([])
+      expect(verdict.warnings).toEqual(['`이모 폰 (d3b47e50)` 보관본이 한도의 75%예요 (786,432 / 1,048,576 바이트)'])
+    })
+
+    it('70% 경계는 문제가 아니다: 넘지 않은 가장 큰 바이트는 아무것도 없고, 1바이트 더하면 경고다', () => {
+      // 1,048,576 × 0.7 = 734,003.2
+      expect(judgeReport(ok([aunt({ keptBytes: 734_003 })]), AUNT)).toMatchObject({ failures: [], warnings: [] })
+      expect(judgeReport(ok([aunt({ keptBytes: 734_004 })]), AUNT)).toMatchObject({
+        failures: [],
+        warnings: ['`이모 폰 (d3b47e50)` 보관본이 한도의 70%예요 (734,004 / 1,048,576 바이트)'],
+      })
+    })
+
+    it('90% 경계는 실패가 아니다: 넘지 않은 가장 큰 바이트는 경고이고, 1바이트 더하면 실패다', () => {
+      // 1,048,576 × 0.9 = 943,718.4. % 는 반올림이라 둘 다 90% 로 보이고, 바이트로 가른다
+      expect(judgeReport(ok([aunt({ keptBytes: 943_718 })]), AUNT)).toMatchObject({
+        failures: [],
+        warnings: ['`이모 폰 (d3b47e50)` 보관본이 한도의 90%예요 (943,718 / 1,048,576 바이트)'],
+      })
+      expect(judgeReport(ok([aunt({ keptBytes: 943_719 })]), AUNT)).toMatchObject({
+        failures: ['`이모 폰 (d3b47e50)` 보관본이 한도의 90%예요 (943,719 / 1,048,576 바이트). 곧 보관하지 못해요'],
+        warnings: [],
+      })
+    })
+
+    it('이름표에 없는 기기는 기기 `앞 8자` 로 보인다', () => {
+      expect(judgeReport(ok([aunt({ keptBytes: 1_003_887 })]), NO_NAMES).failures).toEqual([
+        '기기 `d3b47e50` 보관본이 한도의 96%예요 (1,003,887 / 1,048,576 바이트). 곧 보관하지 못해요',
+      ])
+    })
+
+    it('keptBytes 칸이 없으면(예전 서버·예전 최신본) 크기 판정을 하지 않는다', () => {
+      expect(judgeReport(ok([aunt()]), AUNT)).toMatchObject({ failures: [], warnings: [] })
+    })
+
+    it('1MB 를 넘어 못 올린 기기(tooLarge)는 크기 실패와 겹쳐도 둘 다 적는다', () => {
+      expect(judgeReport(ok([aunt({ tooLarge: true, keptBytes: 1_003_887 })]), AUNT).failures).toEqual([
+        '`이모 폰 (d3b47e50)` 의 기록이 1MB 를 넘어 보관하지 못했어요',
+        FULL,
+      ])
+    })
+
+    it('크기 실패는 ::error, 크기 경고는 ::warning 작업 명령으로 만든다 (% 는 %25 로, GitHub 가 % 로 보인다)', () => {
+      const names = parseDeviceNames('{ "d3b47e50": "이모 폰", "ab12cd34": "엄마 폰" }')
+      const verdict = judgeReport(ok([aunt({ keptBytes: 1_003_887 }), device({ keptBytes: 786_432 })]), names)
+      expect(annotations(verdict)).toEqual([
+        `::error title=보관 지켜보기::${FULL.replace('%', '%25')}`,
+        '::warning title=보관 지켜보기::`엄마 폰 (ab12cd34)` 보관본이 한도의 75%25예요 (786,432 / 1,048,576 바이트)',
+      ])
+    })
+  })
+
+  describe('기기별 표 "크기" 칸', () => {
+    const rowOf = (overrides: Partial<DeviceReport>) =>
+      renderSummary(judgeReport(ok([aunt(overrides)]), AUNT))
+        .split('\n')
+        .find((line) => line.startsWith('| `이모 폰 (d3b47e50)` |'))
+
+    it('크기와 한도 대비 % 를 `980KB · 96%` 꼴로 보인다', () => {
+      expect(rowOf({ keptBytes: 1_003_887 })).toBe(
+        '| `이모 폰 (d3b47e50)` | 2026-10-14 09:00 | 켜짐 | - | 2026-10-14 09:00 | 980KB · 96% | 2.6.0 |',
+      )
+    })
+
+    it('압축 뒤 작은 보관본도 KB·% 로 보인다 (KB 는 1,024 바이트, 둘 다 반올림)', () => {
+      // 61,440 바이트 = 60KB, 한도의 5.9%
+      expect(rowOf({ keptBytes: 61_440 })).toContain('| 60KB · 6% |')
+    })
+
+    it('tooLarge 면 크기가 있어도 지금처럼 "1MB 넘음" 이다', () => {
+      expect(rowOf({ tooLarge: true, keptBytes: 1_003_887 })).toContain('| 1MB 넘음 |')
+    })
+
+    it('keptBytes 칸이 없으면 `-` 다', () => {
+      expect(rowOf({})).toBe('| `이모 폰 (d3b47e50)` | 2026-10-14 09:00 | 켜짐 | - | 2026-10-14 09:00 | - | 2.6.0 |')
+    })
+  })
+
+  describe('요약 형식', () => {
+    it('keptBytes 는 선택 칸이고, 0 이상 정수면 받는다', () => {
+      expect(parseReport({ now: NOW, devices: [device({ keptBytes: 0 })] })?.devices[0].keptBytes).toBe(0)
+      expect(parseReport({ now: NOW, devices: [device({ keptBytes: 1_003_887 })] })?.devices[0].keptBytes).toBe(1_003_887)
+      expect(parseReport({ now: NOW, devices: [device()] })?.devices[0].keptBytes).toBeUndefined()
+    })
+
+    it.each([
+      ['음수', -1],
+      ['소수', 1.5],
+      ['글자', '1003887'],
+      ['null', null],
+    ])('keptBytes 모양이 틀리면(%s) "요약 형식이 틀림" 으로 실패한다', (_case, keptBytes) => {
+      const body = { now: NOW, devices: [{ ...device(), keptBytes }], export: RECENT_EXPORT }
+      expect(parseReport(body)).toBeNull()
+      expect(judgeReport({ kind: 'http', status: 200, body }, MOM).failures).toEqual([`${SERVER_DOWN} (요약 형식이 틀림)`])
+    })
+  })
+})
