@@ -46,9 +46,13 @@ function isFilledText(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0
 }
 
-// 꺼내기 스크립트(--file)가 푸는 겉봉투 모양 { v: 1, savedAt, iv, data }
+// 꺼내기 스크립트(--file)가 푸는 겉봉투 모양 { v: 1 | 2, savedAt, iv, data }.
+// v2(우리 장부 SPEC-014)는 폰이 압축한 뒤 잠근 것이다. 이 스크립트는 풀지 않고 그대로 쓰니 칸 검사는 v1 과 같다
+const ENVELOPE_SHAPE = '{ v: 1 또는 2, savedAt, iv, data }'
+
 function isEnvelope(value: unknown): value is Record<string, unknown> {
-  return isRecord(value) && value.v === 1 && isIsoDate(value.savedAt) && isFilledText(value.iv) && isFilledText(value.data)
+  if (!isRecord(value) || (value.v !== 1 && value.v !== 2)) return false
+  return isIsoDate(value.savedAt) && isFilledText(value.iv) && isFilledText(value.data)
 }
 
 function fail(message: string): BackupPlan {
@@ -66,7 +70,7 @@ function toItems(items: unknown[]): ExportItem[] | string {
     if (typeof id !== 'string' || !KEEP_ID.test(id)) return `${place}의 id 가 64자 소문자 16진수가 아니에요`
     if (seen.has(id)) return `${place}의 id 가 앞에 또 있어요`
     if (!isIsoDate(savedAt)) return `${place}의 보관 시각이 ISO 시각이 아니에요`
-    if (!isEnvelope(envelope)) return `${place}의 겉봉투 모양이 틀렸어요 ({ v: 1, savedAt, iv, data })`
+    if (!isEnvelope(envelope)) return `${place}의 겉봉투 모양이 틀렸어요 (${ENVELOPE_SHAPE})`
     seen.add(id)
     checked.push({ id, savedAt, envelope })
   }

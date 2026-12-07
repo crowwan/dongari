@@ -93,7 +93,7 @@ describe('SPEC-011 서버 밖 주간 사본 (백업 레포 워크플로)', () =>
       ['items 가 배열이 아님', { exportedAt: EXPORTED_AT, items: {} }],
       ['보관 시각이 없음', exported([{ id: ID_A, envelope: itemA.envelope }])],
       ['겉봉투가 없음', exported([{ id: ID_A, savedAt: itemA.savedAt }])],
-      ['겉봉투 판 번호가 다름', exported([{ ...itemA, envelope: { ...itemA.envelope, v: 2 } }])],
+      ['겉봉투 판 번호가 다름', exported([{ ...itemA, envelope: { ...itemA.envelope, v: 3 } }])],
       ['겉봉투 암호문이 비어 있음', exported([{ ...itemA, envelope: { ...itemA.envelope, data: '' } }])],
       ['같은 id 가 두 번', exported([itemA, { ...itemA }])],
     ])('응답 모양이 틀리면(%s) 실패한다', (_case, body) => {
@@ -129,5 +129,47 @@ describe('SPEC-011 서버 밖 주간 사본 (백업 레포 워크플로)', () =>
       expect(plan.removePaths).toEqual([])
       expect(JSON.parse(plan.indexText)).toEqual([])
     })
+  })
+})
+
+describe('SPEC-014 AC-7 백업 레포 주간 받기가 겉봉투 v1·v2 를 받는다', () => {
+  // 새 앱이 압축해 잠근 보관본(v2). 칸은 v1 과 같다
+  const itemV2 = {
+    id: ID_C,
+    savedAt: '2026-12-07T03:00:00.000Z',
+    envelope: { v: 2, savedAt: '2026-12-07T02:59:00.000Z', iv: 'AAECAwQFBgcICQoL', data: 'Z3ppcA==' },
+  }
+
+  it('v1·v2 가 섞인 내보내기를 겉봉투 그대로 keep/<id>.json 에 쓰고, index.json 도 쓴다', () => {
+    const plan = planBackup(exported([itemV2, itemA, itemB]), [`${ID_A}.json`, `${ID_B}.json`, `${ID_C}.json`])
+
+    if (!plan.ok) throw new Error(plan.message)
+    expect(plan.files).toEqual([
+      { path: `keep/${ID_A}.json`, text: `${JSON.stringify(itemA.envelope)}\n` },
+      { path: `keep/${ID_B}.json`, text: `${JSON.stringify(itemB.envelope)}\n` },
+      { path: `keep/${ID_C}.json`, text: `${JSON.stringify(itemV2.envelope)}\n` },
+    ])
+    expect(plan.files.map((file) => JSON.parse(file.text))).toMatchObject([{ v: 1 }, { v: 1 }, { v: 2 }])
+    expect(JSON.parse(plan.indexText)).toEqual(
+      [itemA, itemB, itemV2].map(({ id, savedAt }, index) => ({
+        id,
+        savedAt,
+        bytes: new TextEncoder().encode(plan.files[index].text).byteLength,
+      })),
+    )
+    expect(plan.removePaths).toEqual([])
+  })
+
+  it.each([
+    ['0', 0],
+    ['3', 3],
+    ['글자 "2"', '2'],
+    ['null', null],
+    ['없음', undefined],
+  ])('겉봉투 v 가 1·2 가 아니면(%s) 아무것도 쓰지 않고 몇 번째인지와 받는 모양을 알린다', (_case, v) => {
+    const plan = planBackup(exported([itemA, { ...itemV2, envelope: { ...itemV2.envelope, v } }]), [])
+
+    expect(plan).toEqual({ ok: false, message: expect.stringContaining('2번째 보관본의 겉봉투 모양이 틀렸어요') })
+    expect(plan).toEqual({ ok: false, message: expect.stringContaining('{ v: 1 또는 2, savedAt, iv, data }') })
   })
 })
